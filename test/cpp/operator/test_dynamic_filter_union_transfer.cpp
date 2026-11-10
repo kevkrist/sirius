@@ -172,7 +172,7 @@ bool lacks_gpus(std::size_t devices)
 
 TEST_CASE(
   "every replica equals the union of the partials for every grouping, contribution and root",
-  "[dynamic_filter][multi_partition][union_transfer][accumulation_workspace][multi_gpu]")
+  "[dynamic_filter][construction][union_transfer][accumulation_workspace][multi_gpu]")
 {
   auto const devices = GENERATE(std::size_t{2}, std::size_t{3}, std::size_t{4});
   if (lacks_gpus(devices)) { return; }
@@ -196,7 +196,7 @@ TEST_CASE(
 }
 
 TEST_CASE("the union is exact for arrays from one chunk to many, of different sizes per key",
-          "[dynamic_filter][multi_partition][union_transfer][multi_gpu]")
+          "[dynamic_filter][construction][union_transfer][multi_gpu]")
 {
   auto const devices = std::min<std::size_t>(4, static_cast<std::size_t>(acc::visible_gpus()));
   if (lacks_gpus(2)) { return; }
@@ -220,7 +220,7 @@ TEST_CASE("the union is exact for arrays from one chunk to many, of different si
 TEST_CASE(
   "refused root merge scratch publishes through the host and keeps the other islands' "
   "peer copies",
-  "[dynamic_filter][multi_partition][union_transfer][multi_gpu]")
+  "[dynamic_filter][construction][union_transfer][multi_gpu]")
 {
   auto const devices = GENERATE(std::size_t{2}, std::size_t{4});
   if (lacks_gpus(devices)) { return; }
@@ -263,7 +263,7 @@ TEST_CASE(
 }
 
 TEST_CASE("a refused scratch lease on another island's leader moves only that island to the host",
-          "[dynamic_filter][multi_partition][union_transfer][multi_gpu]")
+          "[dynamic_filter][construction][union_transfer][multi_gpu]")
 {
   if (lacks_gpus(4)) { return; }
   acc::fixture fixture({.devices = 4});
@@ -303,7 +303,7 @@ TEST_CASE("a refused scratch lease on another island's leader moves only that is
 }
 
 TEST_CASE("islands that join GPUs without mutual pool access are rejected before anything moves",
-          "[dynamic_filter][multi_partition][union_transfer][multi_gpu]")
+          "[dynamic_filter][construction][union_transfer][multi_gpu]")
 {
   auto const devices = std::min<std::size_t>(4, static_cast<std::size_t>(acc::visible_gpus()));
   if (lacks_gpus(2)) { return; }
@@ -334,7 +334,7 @@ TEST_CASE("islands that join GPUs without mutual pool access are rejected before
 }
 
 TEST_CASE("publication reads every partial only after its pending zero fill and inserts",
-          "[dynamic_filter][multi_partition][union_transfer][multi_gpu]")
+          "[dynamic_filter][construction][union_transfer][multi_gpu]")
 {
   auto const devices = std::min<std::size_t>(4, static_cast<std::size_t>(acc::visible_gpus()));
   if (lacks_gpus(2)) { return; }
@@ -383,7 +383,7 @@ TEST_CASE("publication reads every partial only after its pending zero fill and 
 }
 
 TEST_CASE("concurrent publications share the host OR workers and stay exact",
-          "[dynamic_filter][multi_partition][union_transfer][multi_gpu]")
+          "[dynamic_filter][construction][union_transfer][multi_gpu]")
 {
   auto const devices = std::min<std::size_t>(4, static_cast<std::size_t>(acc::visible_gpus()));
   if (lacks_gpus(2)) { return; }
