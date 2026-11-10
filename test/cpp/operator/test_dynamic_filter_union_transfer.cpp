@@ -167,7 +167,7 @@ bool lacks_gpus(std::size_t devices)
 
 TEST_CASE(
   "every replica equals the union of the partials for every grouping, contribution and root",
-  "[dynamic_filter][multi_partition][union_transfer][accumulation_workspace][multi_gpu]")
+  "[dynamic_filter][construction][union_transfer][accumulation_workspace][multi_gpu]")
 {
   auto const devices = GENERATE(std::size_t{2}, std::size_t{3}, std::size_t{4});
   if (lacks_gpus(devices)) { return; }
@@ -189,7 +189,7 @@ TEST_CASE(
 }
 
 TEST_CASE("the union is exact for arrays from one chunk to many, of different sizes per key",
-          "[dynamic_filter][multi_partition][union_transfer][multi_gpu]")
+          "[dynamic_filter][construction][union_transfer][multi_gpu]")
 {
   auto const devices = std::min<std::size_t>(4, static_cast<std::size_t>(acc::visible_gpus()));
   if (lacks_gpus(2)) { return; }
@@ -211,7 +211,7 @@ TEST_CASE("the union is exact for arrays from one chunk to many, of different si
 }
 
 TEST_CASE("refused root merge scratch publishes the exact union through the host",
-          "[dynamic_filter][multi_partition][union_transfer][multi_gpu]")
+          "[dynamic_filter][construction][union_transfer][multi_gpu]")
 {
   auto const devices = GENERATE(std::size_t{2}, std::size_t{4});
   if (lacks_gpus(devices)) { return; }
@@ -250,7 +250,7 @@ TEST_CASE("refused root merge scratch publishes the exact union through the host
 TEST_CASE(
   "a refused scratch lease on another island's leader publishes the exact union through "
   "the host",
-  "[dynamic_filter][multi_partition][union_transfer][multi_gpu]")
+  "[dynamic_filter][construction][union_transfer][multi_gpu]")
 {
   if (lacks_gpus(4)) { return; }
   acc::fixture fixture({.devices = 4});
@@ -287,7 +287,7 @@ TEST_CASE(
 }
 
 TEST_CASE("islands that join GPUs without mutual pool access are rejected before anything moves",
-          "[dynamic_filter][multi_partition][union_transfer][multi_gpu]")
+          "[dynamic_filter][construction][union_transfer][multi_gpu]")
 {
   auto const devices = std::min<std::size_t>(4, static_cast<std::size_t>(acc::visible_gpus()));
   if (lacks_gpus(2)) { return; }
@@ -299,12 +299,12 @@ TEST_CASE("islands that join GPUs without mutual pool access are rejected before
   }
   auto const baseline = fixture.allocated_bytes();
   std::vector<std::uint8_t> const joined(devices, 0);
+  auto const blocks = acc::bloom_geometry(8000).blocks;
   auto const create = [&](std::span<std::uint8_t const> ids) {
-    return builder_type::try_create(
-      {{0, cudf::data_type{cudf::type_id::INT32}}, {1, cudf::data_type{cudf::type_id::INT64}}},
-      acc::bloom_geometry(8000),
-      fixture.spaces,
-      ids);
+    return builder_type::try_create({{0, cudf::data_type{cudf::type_id::INT32}, blocks},
+                                     {1, cudf::data_type{cudf::type_id::INT64}, blocks}},
+                                    fixture.spaces,
+                                    ids);
   };
   REQUIRE_THROWS_AS(create(joined), op::detail::accumulation_invariant_error);
   // One id too few, although it joins no two GPUs.
@@ -323,7 +323,7 @@ TEST_CASE("islands that join GPUs without mutual pool access are rejected before
 }
 
 TEST_CASE("publication reads every partial only after its pending zero fill and inserts",
-          "[dynamic_filter][multi_partition][union_transfer][multi_gpu]")
+          "[dynamic_filter][construction][union_transfer][multi_gpu]")
 {
   auto const devices = std::min<std::size_t>(4, static_cast<std::size_t>(acc::visible_gpus()));
   if (lacks_gpus(2)) { return; }
@@ -367,7 +367,7 @@ TEST_CASE("publication reads every partial only after its pending zero fill and 
 }
 
 TEST_CASE("concurrent publications share the host OR workers and stay exact",
-          "[dynamic_filter][multi_partition][union_transfer][multi_gpu]")
+          "[dynamic_filter][construction][union_transfer][multi_gpu]")
 {
   auto const devices = std::min<std::size_t>(4, static_cast<std::size_t>(acc::visible_gpus()));
   if (lacks_gpus(2)) { return; }
