@@ -945,6 +945,46 @@ TEST_CASE("sirius_physical_concat pulls from a later partition when earlier ones
   REQUIRE(concat_op.get_next_task_input_data() == nullptr);
 }
 
+TEST_CASE("sirius_physical_concat records the bytes its tasks have claimed per partition",
+          "[physical_concat]")
+{
+  auto* space = get_shared_mem_space();
+  REQUIRE(space != nullptr);
+
+  sirius_physical_concat concat_op(
+    sirius::from_duckdb_vec(duckdb::vector<duckdb::LogicalType>{duckdb::LogicalType::INTEGER}),
+    1000,
+    /*concat_all=*/false,
+    /*concat_batch_bytes=*/1024);
+  concat_op.set_placement(
+    std::make_shared<const partition_placement>(partition_placement::unpinned(2)));
+
+  auto repo   = std::make_unique<cucascade::shared_data_repository>();
+  auto source = create_unfinished_source_pipeline();
+  attach_concat_port(concat_op, *repo, source.pipeline);
+
+  // 400 bytes each: one batch in partition 0, three in partition 1.
+  repo->add_data_batch(make_int32_batch(*space, 100), 0);
+  for (int i = 0; i < 3; ++i) {
+    repo->add_data_batch(make_int32_batch(*space, 100), 1);
+  }
+  CHECK(concat_op.claimed_input_bytes().empty());
+
+  // Partition 1 releases its first two batches; planning a group claims nothing.
+  REQUIRE(concat_op.get_next_task_hint().has_value());
+  CHECK(concat_op.claimed_input_bytes().empty());
+  auto const group = concat_op.get_next_task_input_data();
+  REQUIRE(group != nullptr);
+  CHECK(concat_op.claimed_input_bytes() == std::vector<std::size_t>{0, 800});
+
+  // The claimed bytes stay recorded while the task holds its input and after more is claimed.
+  source.pipeline->set_finished(true);
+  REQUIRE(concat_op.get_next_task_input_data() != nullptr);
+  REQUIRE(concat_op.get_next_task_input_data() != nullptr);
+  REQUIRE(concat_op.get_next_task_input_data() == nullptr);
+  CHECK(concat_op.claimed_input_bytes() == std::vector<std::size_t>{400, 1200});
+}
+
 TEST_CASE("sirius_physical_concat keeps a batch exactly at the threshold in its group",
           "[physical_concat]")
 {

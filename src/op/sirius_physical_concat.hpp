@@ -74,7 +74,24 @@ class sirius_physical_concat : public sirius_physical_partition_consumer_operato
   [[nodiscard]] std::size_t no_history_peak_memory_estimate(
     const op::input_stats& stats) const override;
 
+  /**
+   * @brief Decoded bytes of the input batches this operator's tasks have claimed, per partition
+   *
+   * A claimed batch is in no repository until its task deposits the output downstream, so a reader
+   * that sizes the data still on its way through this operator adds these bytes to what the input
+   * repository holds. The total of a partition never decreases. Takes the operator mutex `lock`.
+   *
+   * @return One sum per input partition claimed from so far; partitions beyond the end have none
+   */
+  [[nodiscard]] std::vector<std::size_t> claimed_input_bytes();
+
  private:
+  /// The batch group `plan_pull_for_partition` releases next.
+  struct pull_plan {
+    std::vector<uint64_t> batch_ids;  ///< In pull order
+    std::size_t bytes = 0;            ///< Decoded size of the group; saturates
+  };
+
   /**
    * @brief Plans the next batch group for one partition without removing data
    *
@@ -92,13 +109,15 @@ class sirius_physical_concat : public sirius_physical_partition_consumer_operato
    * @param[in] repo Repository for the operator's input port
    * @param[in] partition_idx Partition to inspect
    * @param[in] pipeline_finished Whether the source pipeline has finished
-   * @return Batch identifiers in pull order, or `std::nullopt` when no group is ready
+   * @return The group, or `std::nullopt` when no group is ready
    */
-  [[nodiscard]] std::optional<std::vector<uint64_t>> plan_pull_for_partition(
+  [[nodiscard]] std::optional<pull_plan> plan_pull_for_partition(
     ::cucascade::shared_data_repository& repo,
     std::size_t partition_idx,
     bool pipeline_finished) const;
 
+  /// See `claimed_input_bytes`. Guarded by `lock`.
+  std::vector<std::size_t> _claimed_input_bytes;
   bool _input_claimed = false;
   bool _concat_all;
   uint64_t _concat_batch_bytes;

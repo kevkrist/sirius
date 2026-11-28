@@ -37,7 +37,7 @@ sirius_physical_concat::sirius_physical_concat(duckdb::vector<sirius::logical_ty
   _concat_batch_bytes = concat_batch_bytes;
 }
 
-std::optional<std::vector<uint64_t>> sirius_physical_concat::plan_pull_for_partition(
+std::optional<sirius_physical_concat::pull_plan> sirius_physical_concat::plan_pull_for_partition(
   ::cucascade::shared_data_repository& repo,
   std::size_t partition_idx,
   bool pipeline_finished) const
@@ -48,32 +48,34 @@ std::optional<std::vector<uint64_t>> sirius_physical_concat::plan_pull_for_parti
   // A concat-all group is the whole partition, so it can only form once the source is done.
   if (_concat_all && !pipeline_finished) { return std::nullopt; }
 
-  std::vector<uint64_t> group;
-  std::size_t total_batch_size = 0;
-  std::size_t total_rows       = 0;
+  pull_plan group;
+  std::size_t total_rows   = 0;
   constexpr auto row_limit = static_cast<std::size_t>(std::numeric_limits<cudf::size_type>::max());
   for (auto const batch_id : batch_ids) {
     auto batch_idle  = repo.get_data_batch_by_id(batch_id, partition_idx);
     auto const stats = get_batch_rows_and_bytes(*batch_idle);
     if (stats.rows.has_value()) {
       if (*stats.rows > row_limit - total_rows) {
-        if (!_concat_all && !group.empty()) { return group; }
+        if (!_concat_all && !group.batch_ids.empty()) { return group; }
         throw std::overflow_error("CONCAT partition exceeds the cuDF row-count limit");
       }
       total_rows += *stats.rows;
     }
     // Unknown row counts are checked against the actual tables after preparation. The byte count
     // is the decoded size: a compressed batch occupies a fraction of what the task will decode.
-    total_batch_size = memory::saturating_add(total_batch_size, stats.bytes);
+    auto const total_batch_size = memory::saturating_add(group.bytes, stats.bytes);
     if (!_concat_all && total_batch_size > _concat_batch_bytes) {
       // The accumulated group is complete; the overflowing batch seeds the next group.
-      if (!group.empty()) { return group; }
+      if (!group.batch_ids.empty()) { return group; }
       // The first batch alone exceeds the threshold. Release it as a single-batch group unless
       // it is the only batch and more data may still arrive.
-      if (pipeline_finished || batch_ids.size() > 1) { return std::vector<uint64_t>{batch_id}; }
+      if (pipeline_finished || batch_ids.size() > 1) {
+        return pull_plan{.batch_ids = {batch_id}, .bytes = stats.bytes};
+      }
       return std::nullopt;
     }
-    group.push_back(batch_id);
+    group.batch_ids.push_back(batch_id);
+    group.bytes = total_batch_size;
   }
 
   // The whole partition fits under the threshold: keep accumulating until the source is done.
@@ -137,9 +139,11 @@ std::unique_ptr<operator_data> sirius_physical_concat::get_next_task_input_data(
     if (!plan) { continue; }
     auto const placement = this->placement();
     std::vector<std::shared_ptr<::cucascade::data_batch>> input_batch;
-    input_batch.reserve(plan->size());
+    input_batch.reserve(plan->batch_ids.size());
     _input_claimed = true;
-    for (auto const batch_id : *plan) {
+    if (_claimed_input_bytes.size() <= i) { _claimed_input_bytes.resize(i + 1, 0); }
+    _claimed_input_bytes[i] = memory::saturating_add(_claimed_input_bytes[i], plan->bytes);
+    for (auto const batch_id : plan->batch_ids) {
       input_batch.push_back(port_ptr->repo->pop_data_batch_by_id(batch_id, i));
     }
     // Preserve the existing partition placement for the downstream consumer.
@@ -243,6 +247,12 @@ void sirius_physical_concat::set_concat_all(bool concat_all)
     throw std::logic_error("CONCAT requirement changed after the first input claim");
   }
   _concat_all = concat_all;
+}
+
+std::vector<std::size_t> sirius_physical_concat::claimed_input_bytes()
+{
+  std::lock_guard<std::mutex> lg(lock);
+  return _claimed_input_bytes;
 }
 
 std::size_t sirius_physical_concat::no_history_peak_memory_estimate(
