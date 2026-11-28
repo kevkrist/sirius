@@ -311,3 +311,8 @@ Not run: the whole unit suite (`make test`), sanitizers, per-commit builds of th
 - Fold map (fixup -> commit subject): host_or.* + test_host_or -> "add a host OR kernel"; union_plan.* + plan test -> "plan the roles"; union_transfer.{hpp,cu} + 3 new test files + cmake -> "add unite";
   manager comment, publisher, union transfer test, pool_peer_access title -> "publish accumulated Bloom filters through unite"; docs -> docs commit.
 - Stack plan: new history by per-commit trees = old stack-on-xfer trees + (new xfer - old xfer) with the adaptation commits 91dbc27f / 67aeb069 folded per file into the first stack commit that needs them; build every commit.
+- 19:35 prod/xfer-main = **3acf9c06** (6 commits, fixups autosquashed; tree 2577eca5; fixup history kept as `prod/xfer-main-fixups`). wt-xfer built at that tree. Gates on it:
+  sirius_unittest DF tag set 654 cases / 133623 assertions pass (649 + 5 new [unite]); sirius_cuda_fault_test 27 cases pass (25 + 2); pre-commit (origin/main..HEAD) clean.
+  Running: per-commit builds of the 6 commits (runs/xfer_rr/bin/percommit_xfer.sh -> logs/percommit_xfer.txt, in wt-review-xfer detached), ABBA r1 (abba) q21 7 10 6
+  (runs/xfer_rr/r1_*), then r2 (baab) and the 22-query identity pass `abba_q.sh id main=wt-main xfer=wt-xfer ab 2 $(seq 1 22)`; table: `bin/table.py main xfer r1 r2`, `bin/identity.py`.
+  Stack rebuild (prod/stack2-*) delegated to a subagent with $R/notes/xfer_rebase/STACK2_BRIEF.md. Proposals F2/F3/F4: notes/xfer_rebase/proposals_F2_F3_F4.md (to be merged into "Review resolution").
