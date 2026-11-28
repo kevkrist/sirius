@@ -303,7 +303,7 @@ index 00000000..01fee188
 +}  // namespace review
 diff --git a/test/cpp/operator/review_unite_direct.cpp b/test/cpp/operator/review_unite_direct.cpp
 new file mode 100644
-index 00000000..750bf68a
+index 00000000..28cb5c49
 --- /dev/null
 +++ b/test/cpp/operator/review_unite_direct.cpp
 @@ -0,0 +1,282 @@
@@ -442,12 +442,12 @@ index 00000000..750bf68a
 +    data.reset(mask, 500);
 +    auto const baseline = fx.allocated_bytes();
 +    auto const stream   = fx.publication_stream(static_cast<int>(root));
-+    std::optional<sirius::op::detail::scoped_replica_reservation> refusing;
++    rmm::cuda_set_device_raii root_guard{rmm::cuda_device_id{static_cast<int>(root)}};
++    auto refusing = (refuse & 1) ? sirius::op::detail::scoped_replica_reservation::try_acquire(
++                                     fx.gpu(static_cast<int>(root)), 256, stream)
++                                 : std::optional<sirius::op::detail::scoped_replica_reservation>{};
 +    std::optional<rmm::device_async_resource_ref> scratch;
 +    if (refuse & 1) {
-+      rmm::cuda_set_device_raii guard{rmm::cuda_device_id{static_cast<int>(root)}};
-+      refusing = sirius::op::detail::scoped_replica_reservation::try_acquire(
-+        fx.gpu(static_cast<int>(root)), 256, stream);
 +      REQUIRE(refusing);
 +      scratch = refusing->allocator();
 +    }
