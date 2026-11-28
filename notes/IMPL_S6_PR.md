@@ -17,7 +17,7 @@ Status: IN PROGRESS. Sections below are filled as the work proceeds; the checkpo
   word. Code therefore says `early_probe_activation` / `activation_verdict::build_layout_pending` etc. Design term
   "Early Probe Release" = glossary "Early Probe Activation"; "Started Scans" = "Started Consumers" (scan Consumers AND
   DYNAMIC_FILTER-operator Consumers of the started pipelines: over-approximation, design 5.3 rule).
-- 18:40 S6 code written, first build running (uncommitted in wt-s6, branch prod/s6): Closure Wake
+- ~18:00 S6 code written, first build running (uncommitted in wt-s6, branch prod/s6): Closure Wake
   (`sirius_physical_operator::request_on_pipeline_close`, `sirius_pipeline::post_closure_wakes`), module
   `src/op/early_probe_activation.{hpp,cpp}` + `early_probe_mode.hpp`, join hint change, `wire_early_probe_activation`
   called in `sirius_engine::initialize_internal` after `materialize_repository_wiring`, internal setting
