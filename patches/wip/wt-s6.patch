@@ -1518,10 +1518,10 @@ index 00000000..d7fb3d70
 +}  // namespace sirius::op
 diff --git a/test/cpp/operator/test_early_probe_activation.cpp b/test/cpp/operator/test_early_probe_activation.cpp
 new file mode 100644
-index 00000000..69aaa961
+index 00000000..ed557add
 --- /dev/null
 +++ b/test/cpp/operator/test_early_probe_activation.cpp
-@@ -0,0 +1,829 @@
+@@ -0,0 +1,901 @@
 +/*
 + * Copyright 2026, Sirius Contributors.
 + *
@@ -1547,6 +1547,7 @@ index 00000000..69aaa961
 +
 +#include "data/data_batch_utils.hpp"
 +#include "op/dynamic_filter/dynamic_filter_publish_plan.hpp"
++#include "op/dynamic_filter/dynamic_filter_publisher.hpp"
 +#include "op/dynamic_filter/dynamic_filter_stats.hpp"
 +#include "op/dynamic_filter/sirius_dynamic_filter.hpp"
 +#include "op/early_probe_activation.hpp"
@@ -1807,7 +1808,7 @@ index 00000000..69aaa961
 +      .build_key_domain        = {},
 +      .build_key_proven_unique = false}},
 +    std::move(targets),
-+    sirius::test::operator_utils::get_replica_spaces(*gpu.memory_manager)};
++    sirius::test::replica::get_replica_spaces(*gpu.memory_manager)};
 +}
 +
 +[[nodiscard]] std::vector<op::sirius_dynamic_filter_set const*> channels_of(
@@ -2045,6 +2046,77 @@ index 00000000..69aaa961
 +      graph.connect(*head, "default", std::exchange(producer, std::move(layer)));
 +    }
 +    CHECK_FALSE(op::started_consumers(*head).has_value());
++  }
++}
++
++//===----------------------------------------------------------------------===//
++// The latch
++//===----------------------------------------------------------------------===//
++
++TEST_CASE("early_probe_activation activates at most once and stays closed", "[early_probe]")
++{
++  gpu_fixture gpu;
++  auto layout = std::make_shared<controllable_pipeline>(/*finished_at_start=*/true);
++  op::dynamic_filter_publication_session session;
++  session.finalize_input();
++  cucascade::shared_data_repository pending;
++  cucascade::shared_data_repository deposited;
++  auto const wiring = [&] {
++    return early_probe_activation::wiring{.join_id         = 7,
++                                          .has_filter_plan = false,
++                                          .build_layout    = layout,
++                                          .session         = &session,
++                                          .pending_build   = &pending,
++                                          .deposited_build = &deposited,
++                                          .started         = {},
++                                          .spaces          = gpu.spaces(),
++                                          .stats           = &gpu.stats};
++  };
++  early_probe_activation activation;
++
++  SECTION("an unbound object is ineligible and ignores every call")
++  {
++    CHECK(activation.last_verdict() == activation_verdict::ineligible);
++    CHECK_FALSE(activation.claim(nullptr));
++    activation.close();
++    CHECK_FALSE(activation.armed());
++    CHECK_FALSE(activation.activated());
++    CHECK(gpu.stats.early_probe_activations_closed.load() == 0);
++  }
++
++  SECTION("a bound object activates on the first claim that finds every condition true")
++  {
++    activation.bind(wiring());
++    CHECK(activation.armed());
++    CHECK(activation.last_verdict() == activation_verdict::build_layout_pending);
++    layout->finished = false;
++    CHECK_FALSE(activation.claim(nullptr));
++    CHECK(activation.armed());
++    layout->finished = true;
++    CHECK(activation.claim(nullptr));
++    CHECK(activation.activated());
++    CHECK(activation.last_verdict() == activation_verdict::open);
++    // Later claims and a close change nothing.
++    CHECK_FALSE(activation.claim(nullptr));
++    activation.close();
++    CHECK(activation.activated());
++    CHECK(gpu.stats.early_probe_activations.load() == 1);
++    CHECK(gpu.stats.early_probe_activations_closed.load() == 0);
++  }
++
++  SECTION("a close before the conditions hold wins for good")
++  {
++    activation.bind(wiring());
++    layout->finished = false;
++    CHECK_FALSE(activation.claim(nullptr));
++    activation.close();
++    activation.close();
++    layout->finished = true;
++    CHECK_FALSE(activation.claim(nullptr));
++    CHECK_FALSE(activation.activated());
++    CHECK(activation.last_verdict() == activation_verdict::build_layout_pending);
++    CHECK(gpu.stats.early_probe_activations.load() == 0);
++    CHECK(gpu.stats.early_probe_activations_closed.load() == 1);
 +  }
 +}
 +
@@ -2301,7 +2373,7 @@ index 00000000..69aaa961
 +    CHECK(wired.join().early_probe_state().last_verdict() == activation_verdict::memory_refused);
 +    CHECK(wired.asked_producer() == wired.build_concat);
 +
-+    REQUIRE(wired.pending_build->pop_next_data_batch_with_position(0).batch != nullptr);
++    REQUIRE(wired.pending_build->pop_next_data_batch_with_position(0).first != nullptr);
 +    CHECK(wired.asked_producer() == wired.probe_concat);
 +  }
 +
