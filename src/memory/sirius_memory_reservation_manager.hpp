@@ -24,19 +24,35 @@
 #include <cucascade/memory/memory_reservation_manager.hpp>
 #include <cucascade/memory/reservation_aware_resource_adaptor.hpp>
 
+#include <memory>
 #include <optional>
+#include <span>
 #include <vector>
 
 namespace sirius {
 namespace memory {
+
+class host_or_workers;
 
 class sirius_memory_reservation_manager : public cucascade::memory::memory_reservation_manager {
  public:
   using allocation_tracking_scope =
     cucascade::memory::reservation_aware_resource_adaptor::AllocationTrackingScope;
 
+  /**
+   * @brief Builds the memory spaces of @p configs and installs their allocators.
+   *
+   * Starts `host_or_workers` only when the GPU spaces form two or more islands (`peer_islands`),
+   * the one case in which accumulated-filter publication ORs on the host, and @p helper_cpus allows
+   * more than one thread per OR (`host_or_workers::thread_budget`).
+   *
+   * @param configs The spaces to build; at least one GPU space
+   * @param helper_cpus The CPUs the host OR helper threads may run on; empty for the CPUs of the
+   * calling thread. The engine passes `sirius_config::get_worker_startup_cpus()`
+   */
   explicit sirius_memory_reservation_manager(
-    const std::vector<cucascade::memory::memory_space_config>& configs);
+    const std::vector<cucascade::memory::memory_space_config>& configs,
+    std::span<int const> helper_cpus = {});
 
   ~sirius_memory_reservation_manager();
 
@@ -67,8 +83,21 @@ class sirius_memory_reservation_manager : public cucascade::memory::memory_reser
   [[nodiscard]] static cucascade::memory::memory_space const* host_staging_space(
     cucascade::memory::memory_space const& space);
 
+  /**
+   * @brief Look up the host OR helper threads of the live manager that owns a GPU space.
+   *
+   * Lookups are synchronized; the returned workers live as long as the manager that owns @p space.
+   *
+   * @param space GPU memory space to look up
+   * @return The workers, or nullptr if @p space is unregistered or its manager started no helper
+   * thread
+   */
+  [[nodiscard]] static host_or_workers* host_or_workers_of(
+    cucascade::memory::memory_space const& space);
+
  private:
   std::vector<runtime_stream_pool::registration> runtime_stream_pools_;
+  std::unique_ptr<host_or_workers> host_or_workers_;
   void restore_device_resources() noexcept;
 
   struct device_resource_registration {
