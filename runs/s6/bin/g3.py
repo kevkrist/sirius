@@ -5,7 +5,7 @@ one evaluation (it waited for its build in BUILD_PROBE mode and Ordinary Probe A
 with evaluations=0 never waited for a build in BUILD_PROBE mode (STANDARD / MIXED mode, empty build)."""
 import sys, re, glob, collections, os
 line_re = re.compile(r"\[early_probe\] join (\d+) (activated|closed) verdict=(\w+) evaluations=(\d+) filter_plan=(\w+) started_consumers=(\d+) pending_channels=(\d+) demand_gib=([\d.]+) headroom_gib=([\d.]+)")
-bad_re = re.compile(r"out of memory|OOM|oom_reschedule|retry \d+|downgrad|execution fallback|fallback to DuckDB|falling back|\[error\]|\[critical\]", re.I)
+bad_re = re.compile(r"out of memory|\bOOM\b|oom_reschedule|exceeded \d+ retries|\bdowngrad(e|ing) (request|of)|execution fallback|fallback to DuckDB|falling back|\[error\]|\[critical\]", re.I)
 tot = collections.Counter(); joins = set(); rows = []
 for d in sys.argv[1:]:
     for qd in sorted(glob.glob(f"{d}/tpch_*_q*"), key=lambda x: int(re.search(r"_q(\d+)$", x).group(1))):

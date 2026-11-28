@@ -288,7 +288,7 @@ index f3d2259c..1b135e9d 100644
  
  }  // namespace sirius::op::detail
 diff --git a/src/op/dynamic_filter/detail/union_transfer.hpp b/src/op/dynamic_filter/detail/union_transfer.hpp
-index efb2cf58..9d7fa161 100644
+index efb2cf58..d9daba65 100644
 --- a/src/op/dynamic_filter/detail/union_transfer.hpp
 +++ b/src/op/dynamic_filter/detail/union_transfer.hpp
 @@ -19,8 +19,8 @@
@@ -302,15 +302,17 @@ index efb2cf58..9d7fa161 100644
   *
   * 1. Merge: inside an island, each contributing member's chunk is copied device to device into the
   *    leader's scratch and ORed into the leader's chunk on the GPU.
-@@ -143,15 +143,20 @@ struct union_or_runner {
+@@ -143,15 +143,22 @@ struct union_or_runner {
   *
   * @pre The root's GPU is current; every member's stream already orders all earlier writes of its
   * arrays; no other thread uses the arrays or streams
 - * @throw accumulation_cuda_error if a CUDA call fails; submitted work is joined first
 + * @throw accumulation_invariant_error if the request is inconsistent, or the cross stage is needed
 + * and `request.host` has no fixed-size blocks; nothing was submitted
-+ * @throw cucascade::cuda_error if an event cannot be created or a stream cannot be acquired while
-+ * the workspace is prepared; nothing was submitted
++ * @throw cucascade::cuda_error if an event cannot be created while the workspace is prepared;
++ * nothing was submitted
++ * @throw rmm::cuda_error if a stream cannot be acquired while the workspace is prepared; nothing
++ * was submitted
 + * @throw accumulation_cuda_error if a CUDA call fails once transfers are being submitted; the
 + * submitted work is joined first. Every array then holds at least its earlier bits and at most the
 + * union, so a later call over the same request completes it
@@ -668,10 +670,10 @@ index 92b577b8..e0ad8152 100644
      return;
 diff --git a/test/cpp/operator/test_dynamic_filter_unite.cpp b/test/cpp/operator/test_dynamic_filter_unite.cpp
 new file mode 100644
-index 00000000..bceec2a0
+index 00000000..949dc045
 --- /dev/null
 +++ b/test/cpp/operator/test_dynamic_filter_unite.cpp
-@@ -0,0 +1,354 @@
+@@ -0,0 +1,355 @@
 +/*
 + * Copyright 2026, Sirius Contributors.
 + *
@@ -944,13 +946,14 @@ index 00000000..bceec2a0
 +    auto const baseline = fixture.allocated_bytes();
 +    rmm::cuda_set_device_raii root_guard{rmm::cuda_device_id{static_cast<int>(root)}};
 +    // A task reservation that admits nothing more: while it lives, the root's scratch is refused.
-+    std::optional<sirius::op::detail::scoped_replica_reservation> refusing_task;
++    using reservation  = sirius::op::detail::scoped_replica_reservation;
++    auto refusing_task = (refuse & 1U) != 0 ? reservation::try_acquire(
++                                                fixture.gpu(static_cast<int>(root)),
++                                                256,
++                                                fixture.publication_stream(static_cast<int>(root)))
++                                            : std::optional<reservation>{};
 +    std::optional<rmm::device_async_resource_ref> scratch;
 +    if ((refuse & 1U) != 0) {
-+      refusing_task = sirius::op::detail::scoped_replica_reservation::try_acquire(
-+        fixture.gpu(static_cast<int>(root)),
-+        256,
-+        fixture.publication_stream(static_cast<int>(root)));
 +      REQUIRE(refusing_task);
 +      scratch = refusing_task->allocator();
 +    }
@@ -1028,10 +1031,10 @@ index 00000000..bceec2a0
 +}
 diff --git a/test/cpp/operator/test_dynamic_filter_unite_fault.cpp b/test/cpp/operator/test_dynamic_filter_unite_fault.cpp
 new file mode 100644
-index 00000000..e935779f
+index 00000000..aa744b20
 --- /dev/null
 +++ b/test/cpp/operator/test_dynamic_filter_unite_fault.cpp
-@@ -0,0 +1,184 @@
+@@ -0,0 +1,189 @@
 +/*
 + * Copyright 2026, Sirius Contributors.
 + *
@@ -1053,6 +1056,8 @@ index 00000000..e935779f
 +#include "op/dynamic_filter/detail/union_transfer.hpp"
 +#include "unite_test_utils.hpp"
 +#include "utils/cuda_status_fault.hpp"
++
++#include <rmm/error.hpp>
 +
 +#include <cuda_runtime_api.h>
 +
@@ -1125,7 +1130,8 @@ index 00000000..e935779f
 +                                  fault::synchronize_stream_unjoined,
 +                                  fault::create_event,
 +                                  fault::acquire_stream);
-+  // Events and streams are acquired before anything is submitted, and their errors are cuCascade's.
++  // Events and streams are acquired before anything is submitted; their errors are cuCascade's
++  // and RMM's.
 +  bool const preparation = operation == fault::create_event || operation == fault::acquire_stream;
 +  // The harness fails only the next stream acquisition.
 +  std::size_t const last_call = operation == fault::acquire_stream ? 0 : 2000;
@@ -1152,6 +1158,8 @@ index 00000000..e935779f
 +        } catch (sirius::op::detail::accumulation_cuda_error const&) {
 +          ended = outcome::CUDA_ERROR_AFTER_JOIN;
 +        } catch (cucascade::cuda_error const&) {
++          ended = outcome::PREPARATION_ERROR;
++        } catch (rmm::cuda_error const&) {
 +          ended = outcome::PREPARATION_ERROR;
 +        } catch (std::exception const&) {
 +          ended = outcome::OTHER;
