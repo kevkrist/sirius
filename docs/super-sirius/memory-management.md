@@ -156,6 +156,27 @@ The downgrade executor uses a request-based model with tiered candidate fetching
 
 **Pipeline integration:** When `gpu_pipeline_executor` gets a partial memory reservation (shortfall), it issues a single `request_downgrade(predicate)` where the predicate attempts `make_reservation_or_null(bytes_needed)`. The downgrade stops as soon as the reservation succeeds -- single request, no over-freeing.
 
+### Memory Admission of Early Probe Activation
+
+Early Probe Activation (see [Task Creator](task-creator.md#early-probe-activation)) lets probe-side output queue in repositories before a join's hash tables exist. That output is ordinary data: its tasks take reservations and its idle batches are the first spill candidates. What it must not do is occupy the memory the build still needs. So a join is activated early only if, with the build's needs set aside, every GPU of the query stays at or below the usage at which spilling stops:
+
+```
+used(g)   = capacity(g) - available(g)                      live reservations + resident data
+stop(g)   = downgrade_stop_fraction(g) * capacity(g)        from the space's configuration
+demand(g) = sum over the build batches whose partition is placed on g:
+              batch bytes, if the batch is not resident on g yet
+            + 2 x batch bytes   (concatenated output + hash table with its working set)
+            (a batch of an unpinned partition is charged to every GPU)
+
+admitted  <=>  used(g) + demand(g) <= stop(g)  for every GPU g
+```
+
+`demand` is the Build-Progress Demand. The whole band between the stop and trigger thresholds (20% of capacity with the defaults 0.6 and 0.8) then remains for early probe output before ordinary downgrading even starts; beyond it the existing reservation and downgrade rules apply unchanged. The rule is the same for joins with and without a Publication Plan and uses no estimate of the probe side. The sum runs over every build batch of the join, wherever it is: a batch still waiting in the build CONCAT's input repository is read there, and a batch a CONCAT task has claimed is counted from the bytes the CONCAT records at the claim (`sirius_physical_concat::claimed_input_bytes`), charged as not resident because its residency can no longer be read. A batch's demand therefore does not shrink while its CONCAT runs or after its output is deposited, although part of it has by then turned into usage; the rule errs towards refusing. No hash table is built while a join can still be activated early, so no batch has to be dropped from the sum. The number of copies is an internal constant (`build_copies` in `src/op/early_probe_activation.hpp`). The other inputs are the join's partition placement and each GPU space's `get_available_memory()`; the capacity and the stop threshold come from Sirius's configuration of the space because cuCascade does not expose them (`get_max_memory()` is the reservation limit, not the capacity). A batch that a writer holds (the downgrade executor during a spill copy, for example) cannot be measured without blocking: that reading decides nothing and the join is measured again at the next request. If a query runs on a GPU that has no memory space or no configuration, no join of that query is activated early.
+
+Memory Admission is decided once per join, by the first complete reading after every other condition holds. A refusal is final: the join is closed with verdict `memory_refused` and starts its probe side by Ordinary Probe Activation. There is no timer and no memory-release notification, and reading the rule again on every later request would repeat a scan of the build's batches under the join's mutex for a join that is short of memory. An activation is not revoked.
+
+The rule bounds the build only. It does not reserve anything: two joins evaluated at the same moment are each admitted against the same free memory, and the early probe output itself is limited by the ordinary reservation and downgrade rules alone.
+
 ### Spill Copy Granularity
 
 **Files:** `src/data/spill_chunked_converters.hpp`, `src/data/spill_chunked_converters.cpp`, `src/data/chunked_spill_copy.hpp`
