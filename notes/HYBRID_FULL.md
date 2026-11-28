@@ -13,3 +13,4 @@
   new worktree + ONE fresh build of 905b9ade, new block `m2` = 8 arms (T S X HX HXF EX EHX EHXF) x 17 DF queries, 10 hot/arm
   (`bin/drive2.sh`), gates redone (`bin/unit.sh`, `bin/gate.sh nondf|logpass`). m1 is NOT pooled into the tables.
 - 15:10 worktree created; first build attempt failed only because the recursive submodule checkout was still running.
+- 22:12 resumed by a fresh agent: submodules now complete; rebuild of 905b9ade started (bin/build.sh, waits on the machine lock). abba.sh changed to ONE lock hold per query (forward then reversed arms). T binary $R/repo ae939824 is built (14:50).
