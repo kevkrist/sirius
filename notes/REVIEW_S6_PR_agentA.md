@@ -5,3 +5,4 @@ Build: `$R/runs/s6r/bin/sbuild.sh clang-tsan|clang-asan` (flock machine.lock, BU
 - tests written: test/cpp/operator/test_review_s6_races.cpp (tag [review_s6]); registered in cmake/sirius-test-sources.cmake; tsan build queued behind machine.lock since 22:23:35
 - agentA build clang-tsan rc=2 22:27:34 head=b25915b4 log=/opt/dlami/nvme/dfperf/runs/s6r/logs/build_clang-tsan.log
 - tsan build #1 failed at [662/1498]: src/expression/from_duckdb.cpp:376 'duckdb_re2' undeclared under clang preset (<re2/re2.h> resolves to non-duckdb re2; file not in S6 diff -> pre-existing clang-preset breakage). Review-only include workaround applied on review/s6-tsan.
+- agentA build clang-tsan rc=2 22:50:05 head=b25915b4 log=/opt/dlami/nvme/dfperf/runs/s6r/logs/build_clang-tsan.log
