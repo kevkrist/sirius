@@ -11,6 +11,7 @@ case $kind in
   asan) dir=clang-asan; export ASAN_OPTIONS="protect_shadow_gap=0:detect_leaks=0:halt_on_error=0:abort_on_error=1";;
   lsan) dir=clang-asan; export ASAN_OPTIONS="protect_shadow_gap=0:detect_leaks=1:halt_on_error=0:abort_on_error=0" LSAN_OPTIONS="print_suppressions=1:max_leaks=40${LSAN_SUPP:+:suppressions=$LSAN_SUPP}";;
 esac
+export LD_LIBRARY_PATH=$W/.pixi/envs/default/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
 log=$R/runs/s6r/logs/$name.log
 cd $W && flock $R/machine.lock timeout ${UT_TIMEOUT:-2400} pixi run build/$dir/test/cpp/sirius_unittest "$@" > $log 2>&1
 rc=$?

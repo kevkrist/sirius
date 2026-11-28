@@ -13,3 +13,7 @@ Build: `$R/runs/s6r/bin/sbuild.sh clang-tsan|clang-asan` (flock machine.lock, BU
 - tsan build #4 failed [1036/1367] on duckdb fmt (same include-order cause); now -I copies of every duckdb/third_party include dir.
 - agentA build clang-tsan rc=2 23:20:53 head=b25915b4 log=/opt/dlami/nvme/dfperf/runs/s6r/logs/build_clang-tsan.log
 - tsan build #5 failed [522/1360]: global -I broke sirius_spdlog_sink (needs env fmt). Now review-only block in cmake/sirius-duckdb-provider.cmake adds the -I copies only to sirius_duckdb_dependency consumers (env SIRIUS_REVIEW_INC).
+- agentA build clang-tsan rc=2 23:26:53 head=b25915b4 log=/opt/dlami/nvme/dfperf/runs/s6r/logs/build_clang-tsan.log
+- agentA build clang-tsan rc=0 23:28:48 head=b25915b4 log=/opt/dlami/nvme/dfperf/runs/s6r/logs/build_clang-tsan.log
+- agentA run tsan '[review_s6]' rc=127 23:31:00 log=/opt/dlami/nvme/dfperf/runs/s6r/logs/tsan_review_s6.log reports=0
+- tsan run #1 rc=127: clang link uses RUNPATH (gcc build: RPATH), transitive libnvJitLink resolved to system copy; srun.sh now sets LD_LIBRARY_PATH to the pixi env lib.

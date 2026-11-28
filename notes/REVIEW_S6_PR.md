@@ -41,3 +41,23 @@ Reviewer run dir: $R/runs/s6r (bin/, logs/, t1_* timing).
 - Nits: "admission" banned bare by GLOSSARY but used in identifiers; GLOSSARY/header omit "or Consumer's pipeline finished"; closed counter doc; get_operators() copies.
 - Deviations: D1-D8, D10 accept; D9 (no sanitizers) not acceptable. Commits coherent; split.status lacks lines for 96cae353, 9f411000, f8784aea. Size +2286; suggested split: Closure Wake (33675a0d) as own PR.
 - No header cycle; setting gated like other test options; raw pointer lifetimes hold.
+
+## Checkpoint 4 (23:25)
+- Review binary (wt-review-s6, b25915b4 + probe) shapes run, sequential (nointerrupt noconcurrent), unpinned + pinned, arms roff / rall:
+  80/80 statements ok in each of 4 runs, 40/40 md5 equal to DuckDB CPU (developer's cpu oracle file runs/s6/shapes/cpu/results.jsonl); rall: 92 activated / 8 closed per run. Dirs $R/runs/s6r/shapes/{roff,rall,roff_pinned,rall_pinned}.
+- Probe v1 (first non-terminal read per channel) was too blunt: 80 lines in every arm, all `completed=0 filters=0` (a preparation-time read precedes everything). Replaced by per-channel counters (nonterminal_reads / terminal_reads, summary at channel destruction). Rebuild + shapes `_v2` + TPC-H `p2_*` queued (background id bv80ipmlf).
+- Timing t1: q5 q7 q8 q9 done; q18 q21 pending (lock contention ~15 min per query block).
+- Agent B: reproduced `memory_refused` in engine with a stop-fraction TEST config (stop05, q3 join 15), result equal to off.
+- Agent A: clang-tsan preset broken at base (re2/thrift include order under clang); working around with review-only CMAKE_CXX_FLAGS.
+
+## Checkpoint 5: timing re-measurement DONE (t1; same binary wt-s6 b25915b4; allset vs off via SET; config md5 30cb0741; fresh process per query; 1 warm + 8 hot, first hot dropped; 2 processes per arm, ABBA/BAAB in one lock hold; 14 samples per arm; 24 processes rc 0)
+| q | n off/allset | off | allset | delta | % | process medians off / allset | spread off / allset | result | gate |
+|---|---|---|---|---|---|---|---|---|---|
+| 5 | 14/14 | 684.9 | 629.8 | -55.2 | -8.1 | 685 685 / 627 631 | 34 / 26 | same | ok |
+| 7 | 14/14 | 706.5 | 683.8 | -22.7 | -3.2 | 706 707 / 684 685 | 11 / 7 | same | ok |
+| 8 | 14/14 | 896.4 | 847.7 | -48.7 | -5.4 | 897 896 / 847 849 | 10 / 80 | same | ok |
+| 9 | 14/14 | 1407.2 | 1320.9 | -86.3 | -6.1 | 1405 1433 / 1310 1322 | 63 / 58 | same | ok |
+| 18 | 14/14 | 1105.0 | 1017.0 | -87.9 | -8.0 | 1110 1105 / 1020 1014 | 39 / 33 | same | ok |
+| 21 | 14/14 | 1111.8 | 1050.0 | -61.8 | -5.6 | 1108 1116 / 1048 1052 | 25 / 46 | same | ok |
+| sum | | 5912 | 5549 | -363 | -6.13 | | | | none worse |
+Developer (all vs base binary) on the same 6: -49.9 -21.2 -46.2 -111.7 -76.9 -69.1 = -375 ms. Reviewer: -363 ms. Consistent; q9 smaller here (-86 vs -112).
