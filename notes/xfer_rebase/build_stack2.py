@@ -92,19 +92,17 @@ def rule_bloom_cu(ours, base, theirs):
 
 
 def rule_builder_hpp(ours, base, theirs):
-    """S5: `publication_scratch_bytes` doc. Absent before "construct filters from certified batches"; that commit
+    """S5: the per-key `try_create` gains its @throw (clean hunk), and the `publication_scratch_bytes` doc. Absent before "construct filters from certified batches"; that commit
     writes it with @p, the style commit after it with backticks (then the adaptation merges cleanly)."""
     merged, _ = merge3(ours, base, theirs, favor_ours=True)
     if 'publication_scratch_bytes' not in ours:
-        if merged != ours:
-            sys.exit('rule "S5 scratch doc": unexpected clean hunk before publication_scratch_bytes exists')
-        return ours, None
+        return merged, 'S5 builder: @throw on the per-key try_create'
     old = ('   * @brief An upper bound on the task scratch `finish` takes for @p keys (with their blocks set)\n'
            "   * replicated on @p replicas GPUs: the direct merge's chunk slots for every non-root source.\n")
     new = ('   * @brief An upper bound on the task scratch `finish` takes for @p keys (with their blocks set)\n'
            "   * replicated on @p replicas GPUs: the merge's chunk slots when every other GPU is a source in the\n"
            "   * root's group.\n")
-    return swap(merged, old, new, 'S5 scratch doc'), 'S5 builder: publication_scratch_bytes doc (bound per group)'
+    return swap(merged, old, new, 'S5 scratch doc'), 'S5 builder: @throw + publication_scratch_bytes doc (bound per group)'
 
 
 def rule_construction_hpp(ours, base, theirs):
