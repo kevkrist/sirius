@@ -396,3 +396,78 @@ tests) and every commit builds (table below), so the remaining question is only 
 - Gates: 2569 head 748 unit cases (222748 assertions) + 27 fault cases pass; 2570 head 772 unit cases (228008 assertions) + 26 fault cases pass (runs/xfer_rr/logs/tests.txt).
 - Trees: `git diff --stat 67aeb069 3de4ff90` and `git diff --stat 91dbc27f 319fa51d` = 18 files, +1148 / -141; `git diff --stat 8c99539f 3acf9c06` = 18 files, +1148 / -138
   (same files; the 3 extra deleted lines are in the stack's version of an adapted file -- not itemised by me; pre-commit on the stack branches not run by me).
+
+## Review resolution / stack2 per-commit builds (2026-11-28 night)
+
+New history of the construction stack over the reviewed transfer PR, no adaptation commits, every commit builds:
+`prod/stack2-2569-on-xfer` = 319fa51d (X' 3acf9c06 + 14), `prod/stack2-2570-on-xfer` = 3de4ff90 (+ 11). Same subjects / messages / author / committer / dates as
+the old commits. Old refs (`prod/stack-25{69,70}-on-xfer`, 91dbc27f / 67aeb069) untouched. Worktrees: `wt-s2569b` (2569 head), `wt-stack2` (2570 head).
+
+Construction (appends to the recipe of section 5; replaces "cherry-pick F1 / F2 afterwards"): `python3 $R/notes/xfer_rebase/build_stack2.py` (log `build_stack2.log`;
+`--prefix tmp/x` writes other branch names). For every old commit c: tree(c) + the adaptation commit of its part (91dbc27f before it, 67aeb069 after), per file, from the first
+commit whose file needs it + (X' - X) per file, 3-way; `git commit-tree` with c's message and identity. Every non-clean merge is a named rule in the script that asserts the
+text it replaces. Only hand-written input: `stack2/union_transfer_V1.cpp`. Per-commit build walk: `stack2/walk_build.sh <worktree> <first n> [budget s]` (one lock hold per commit,
+targets `sirius_library sirius_unittest sirius_cuda_fault_test`, release; results `$R/logs/s2walk.txt`, logs `$R/logs/s2walk_<n>.log`); table below = `stack2/table.py`.
+
+Where each adaptation went (S-numbers of section 5):
+- S4 stats prose: commit 3 (first to overwrite the transfer PR's counter sentences) keeps them, carried to 11; commit 12 takes the rest of 91dbc27f (reflow of the
+  `keys_skipped_shadowed` sentences it adds). #2570: commit 15 (old 16) overwrites again -> kept again, to 20; commit 21 (style: list form) takes 67aeb069's list entries.
+- S1 `build_filter_construction.{hpp,cpp}`: commit 8, which adds the files (`.hpp` in that commit's block-comment style; commit 9 converts to `///<` = 91dbc27f text).
+- S5: per-key `try_create` @throw at commit 6 (adds that overload); `publication_scratch_bytes` doc + orphan comment in the `.cu` at commit 8 (adds the function).
+- S3 union transfer test: X' version until commit 5; from commit 6 (builder keys carry block counts) per-key shapes; from commit 17 (old 18) tags `[construction]`;
+  always with the `ut::` oracle (`expect_workspace` builds one `union_shape` per key from `accumulated_bloom_chunk_bytes`).
+- X' - X where the stack differs: publisher log from commit 15 (old 16): the stack's line was `constructed filters published{}` + `" (Bloom through HOST staging)"`; now
+  `constructed filters published (Bloom arrays: {})` with `route_text(*constructed->route)` or `none` when no key planned a Bloom filter (prefix that
+  test_physical_hash_join_mgpu greps is unchanged). Docs from commit 19 (old 20): dynamic-filters.md gets the two X' phrase changes inside the stack's paragraphs;
+  multi-gpu-architecture.md paragraph = stack start ("Sirius's replication of exact IN-lists and zone maps") + X' end, with the stack's "decline" -> "end" applied to X's new
+  sentence ("... smallest size ends the optional attempt").
+
+| # | commit | subject | build | adaptation first folded here |
+|---|---|---|---|---|
+| 1 | 17572e5f (old e724c52f) | feat(dynamic-filter): log one outcome line per join key | rc=0 | - |
+| 2 | 6f68c8cd (old 2909e8d4) | docs(dynamic-filter): add the dynamic-filter glossary | rc=0 | - |
+| 3 | 1d3fca06 (old 674a59f4) | feat(dynamic-filter): extract build-input certification | rc=0 | S4 stats: transfer PR counter sentences kept |
+| 4 | d654836d (old bf151b62) | feat(dynamic-filter): plan filter construction per key | rc=0 | - |
+| 5 | 479901b9 (old 473dee41) | refactor(dynamic-filter): build membership filters from prepared keys | rc=0 | - |
+| 6 | 09c95144 (old abe368cf) | feat(dynamic-filter): accumulate Bloom filters for every key type | rc=0 | S5 builder: @throw on the per-key try_create; union transfer test: S3 per-key block counts with the ut:: oracle |
+| 7 | 711cbae8 (old 7f359dca) | feat(dynamic-filter): stage exact keys and per-batch bounds | rc=0 | - |
+| 8 | 68369065 (old f34669c9) | feat(dynamic-filter): construct filters from certified batches | rc=0 | sirius_dynamic_bloom_filter.cu: adaptation 91dbc27f; build_filter_construction.cpp: adaptation 91dbc27f; S1 construction.hpp: route + bloom_degraded; S5 builder: @throw + publication_scratch_bytes doc (bound per group) |
+| 9 | 5e3ff2a7 (old b9f77379) | style(dynamic-filter): unify doc comments and UPPER_CASE enumerators | rc=0 | build_filter_construction.hpp: adaptation 91dbc27f; accumulated_bloom_builder.hpp: adaptation 91dbc27f |
+| 10 | 0198672a (old c40585ec) | refactor(dynamic-filter): give the Consumer's static selection one home | rc=0 | - |
+| 11 | cfcb9b9a (old e056c104) | feat(dynamic-filter): record whether a keep estimate is proven | rc=0 | - |
+| 12 | f35255ff (old b5c05cf8) | feat(dynamic-filter): plan no membership filter for a shadowed key | rc=0 | dynamic_filter_stats.hpp: adaptation 91dbc27f |
+| 13 | 84fa978d (old 40c7a811) | docs(dynamic-filter): name the Consumer rules a shadow judgement depends on | rc=0 | - |
+| 14 | 319fa51d (old 49079614) | test(dynamic-filter): check shadowed keys against a real Consumer on random Channels | rc=0 | - |
+| 15 | 2d682d5b (old b44ba9a6) | feat(dynamic-filter): construct at every build PARTITION | rc=0 | S4 stats: transfer PR counter sentences kept; publisher: construction log names the Bloom route (route_text) |
+| 16 | befc5a81 (old f6a181ea) | feat(dynamic-filter): construct right-family filters for every key type | rc=0 | - |
+| 17 | 927941cd (old 45960706) | refactor(dynamic-filter): delete the one-shot deposit path | rc=0 | union transfer test: S3 per-key block counts, [construction] tags with the ut:: oracle |
+| 18 | 12577d0a (old c5de3e57) | refactor(config)!: retire enable_dynamic_filter_multi_partition | rc=0 | - |
+| 19 | ceb3233f (old cf24abbc) | docs(dynamic-filter): document unified construction | rc=0 | dynamic-filters.md: X' phrases (log names the route, host OR threads) in the stack's paragraphs; multi-gpu-architecture.md: stack start + X' end of the paragraph |
+| 20 | a862ce53 (old 8d61b01a) | feat(dynamic-filter): raise the Bloom budget to the BUILD_PROBE hash-table cap | rc=0 | - |
+| 21 | a1c2bd20 (old 88397506) | style(dynamic-filter): unify doc comments in unified construction | rc=0 | dynamic_filter_stats.hpp: adaptation 67aeb069 |
+| 22 | ad88c0a3 (old 6e331a41) | feat(dynamic-filter): skip constructing shadowed keys | rc=0 | - |
+| 23 | 6780f9ca (old a45f5eab) | feat(dynamic-filter): abandon a construction shadowed before it finishes | rc=0 | - |
+| 24 | 748ef898 (old f5dfdb04) | docs(dynamic-filter): document shadowed keys | rc=0 | - |
+| 25 | 3de4ff90 (old 0bbee02b) | fix(dynamic-filter): log the plan's verdict at the second shadow judgement | rc=0 | - |
+
+All 25: rc=0 (incremental, in `wt-stack2`, walked in order).
+
+Tree equality at the heads (`git diff --stat <old tested head> <new head>` against `git diff --stat X X'` = 18 files, +1148 / -138):
+- 91dbc27f -> 319fa51d and 67aeb069 -> 3de4ff90: the same 18 files, +1148 / -141 each; no other file differs. Per file the changed lines are identical to X -> X' except:
+  1. `dynamic_filter_publisher.cpp` (+17/-3 instead of +18/-3): `#include <string_view>` is already in the stack (both heads); at the 2570 head the log hunk is the
+     adapted line above instead of X's `accumulated Bloom published ({})` (that line no longer exists there).
+  2. `test_dynamic_filter_union_transfer.cpp` (+28/-68 instead of +27/-65): same transformation on the stack's per-key version (S3): the removed local oracle is the
+     stack's per-key one, the added wrapper loops over the keys; `geometry_of` was already gone.
+  3. 2570 head only, `dynamic-filters.md` and `multi-gpu-architecture.md` (same line counts): the changed paragraphs are single lines that the stack also edits; word diff
+     = X -> X' word diff, plus "ends" for "declines" as said above.
+- Metadata: 25 commits, author = committer = pr2570 identity, dates of the old commits, no co-author trailer.
+
+Gates at the heads (full `pixi run make` rc=0 in both worktrees; `$R/runs/xfer_rr/logs/tests.txt`, logs `s2_25{69,70}_{unit,fault}.log`):
+- 2569 head (`wt-s2569b`): `sirius_unittest` gate 748 cases / 222748 assertions passed (was 743; + 5 `[unite]`); `sirius_cuda_fault_test` 27 cases passed (was 25; + 2).
+- 2570 head (`wt-stack2`): 772 cases / 228008 assertions passed (was 767; + 5); fault 26 cases passed (was 24; + 2).
+- Union transfer test at the commits where its version changes (`stack2/mid_test.sh`, `[union_transfer]`): commits 6, 15, 17: 7 cases passed each (logs `s2_mid_<n>_union.log`).
+
+Not changed, pre-existing in the old stack (same blobs): clang-format differences in `build_filter_construction.hpp` at commits 15-20 (from old b44ba9a6, repaired by the
+style commit 21) and in `src/planner/sirius_plan_comparison_join.cpp` (both heads; pre-commit on X'..2569 head fails only on that file). All files this rebuild adapted are
+clang-format 20.1.4 clean at every commit. Not run: benchmarks / timing (out of scope), the full unit suite (only the gates above).
+Judgement calls to confirm: wording of the adapted construction log line (`(Bloom arrays: <route>|none)`), and "ends" in the multi-gpu-architecture.md sentence.

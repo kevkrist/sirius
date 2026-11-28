@@ -23,3 +23,6 @@ Build: `$R/runs/s6r/bin/sbuild.sh clang-tsan|clang-asan` (flock machine.lock, BU
 - agentA run asan '[early_probe],[closure_wake],[dynamic_filter][channel_lifecycle],[dynamic_filter][publication_lifecycle],[review_s6]' rc=0 23:47:59 log=/opt/dlami/nvme/dfperf/runs/s6r/logs/asan_all_s6.log reports=0
 - agentA run lsan '[early_probe],[closure_wake],[dynamic_filter][channel_lifecycle],[dynamic_filter][publication_lifecycle],[review_s6]' rc=0 23:50:07 log=/opt/dlami/nvme/dfperf/runs/s6r/logs/lsan_all_s6.log reports=0
 - agentA build clang-asan rc=0 23:52:09 head=5634c746 log=/opt/dlami/nvme/dfperf/runs/s6r/logs/build_clang-asan.log
+- agentA run lsan '[review_s6_leak_control]' rc=0 23:54:24 log=/opt/dlami/nvme/dfperf/runs/s6r/logs/lsan_control.log reports=0
+- LSan positive control NOT reported: test/cpp/unittest.cpp:214 ends with std::quick_exit, which skips LSan's exit check -> earlier lsan_all_s6 'clean' result is void. Review-only: explicit __lsan_do_leak_check() before quick_exit (env SIRIUS_REVIEW_LSAN).
+- agentA build clang-asan rc=0 23:55:40 head=5634c746 log=/opt/dlami/nvme/dfperf/runs/s6r/logs/build_clang-asan.log

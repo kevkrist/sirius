@@ -9,7 +9,7 @@ W=$R/wt-review-s6-tsan
 case $kind in
   tsan) dir=clang-tsan; export TSAN_OPTIONS="suppressions=$W/tsan.supp:ignore_noninstrumented_modules=1:halt_on_error=0:history_size=7:detect_deadlocks=0";;
   asan) dir=clang-asan; export ASAN_OPTIONS="protect_shadow_gap=0:detect_leaks=0:halt_on_error=0:abort_on_error=1";;
-  lsan) dir=clang-asan; export ASAN_OPTIONS="protect_shadow_gap=0:detect_leaks=1:halt_on_error=0:abort_on_error=0" LSAN_OPTIONS="print_suppressions=1:max_leaks=40${LSAN_SUPP:+:suppressions=$LSAN_SUPP}";;
+  lsan) dir=clang-asan; export SIRIUS_REVIEW_LSAN=1 ASAN_OPTIONS="protect_shadow_gap=0:detect_leaks=1:halt_on_error=0:abort_on_error=0" LSAN_OPTIONS="print_suppressions=1:max_leaks=40${LSAN_SUPP:+:suppressions=$LSAN_SUPP}";;
 esac
 export LD_LIBRARY_PATH=$W/.pixi/envs/default/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
 log=$R/runs/s6r/logs/$name.log

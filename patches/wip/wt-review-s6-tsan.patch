@@ -22,3 +22,37 @@ index 54e3a974..ac748a65 100644
 +  second->next = first;  // A shared_ptr cycle, the shape the review looked for.
 +  SUCCEED();
 +}
+diff --git a/test/cpp/unittest.cpp b/test/cpp/unittest.cpp
+index ecf1df6d..cd50c3e9 100644
+--- a/test/cpp/unittest.cpp
++++ b/test/cpp/unittest.cpp
+@@ -32,6 +32,22 @@
+ #include <optional>
+ #include <string>
+ 
++// REVIEW-ONLY (review/s6-tsan): quick_exit below skips LeakSanitizer's exit-time check.
++#if defined(__has_feature)
++#if __has_feature(address_sanitizer)
++#include <sanitizer/lsan_interface.h>
++#define SIRIUS_REVIEW_LSAN_CHECK() \
++  do { \
++    if (std::getenv("SIRIUS_REVIEW_LSAN") != nullptr) { __lsan_do_leak_check(); } \
++  } while (false)
++#endif
++#endif
++#ifndef SIRIUS_REVIEW_LSAN_CHECK
++#define SIRIUS_REVIEW_LSAN_CHECK() \
++  do { \
++  } while (false)
++#endif
++
+ using namespace duckdb;
+ 
+ struct progress_line_listener : Catch::EventListenerBase {
+@@ -211,5 +227,6 @@ int main(int argc, char* argv[])
+ 
+   std::fflush(stdout);
+   std::fflush(stderr);
++  SIRIUS_REVIEW_LSAN_CHECK();
+   std::quick_exit(result);
+ }
