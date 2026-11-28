@@ -156,6 +156,36 @@ The downgrade executor uses a request-based model with tiered candidate fetching
 
 **Pipeline integration:** When `gpu_pipeline_executor` gets a partial memory reservation (shortfall), it issues a single `request_downgrade(predicate)` where the predicate attempts `make_reservation_or_null(bytes_needed)`. The downgrade stops as soon as the reservation succeeds -- single request, no over-freeing.
 
+### Memory Admission of Early Probe Activation
+
+Early Probe Activation (see [Task Creator](task-creator.md#early-probe-activation)) lets probe-side output queue in repositories before a join's hash tables exist. That output is ordinary data: its tasks take reservations and its idle batches are the first spill candidates. What it must not do is occupy the memory the build still needs. So a join is activated early only if, with the build's needs set aside, every GPU of the query stays at or below the usage at which spilling stops:
+
+```
+used(g)   = capacity(g) - available(g)                      live reservations + resident data
+stop(g)   = downgrade_stop_fraction(g) * capacity(g)        from the space's configuration
+demand(g) = 3 x the bytes the build PARTITION routed to the partitions placed on g
+            (1 x to land on g + 2 x for the concatenated output and the hash table with its working set;
+             an unpinned partition is charged to every GPU)
+
+admitted  <=>  used(g) + demand(g) <= stop(g)  for every GPU g
+```
+
+`demand` is the Build-Progress Demand. The whole band between the stop and trigger thresholds (20% of capacity with the defaults 0.6 and 0.8) then remains for early probe output before ordinary downgrading even starts; beyond it the existing reservation and downgrade rules apply unchanged. The rule is the same for joins with and without a Publication Plan and uses no estimate of the probe side.
+
+**Where the build's bytes come from.** The build PARTITION keeps a routing record (`sirius_physical_partition::routing_record`): when a task deposits its output, it adds each batch's decoded size (`get_uncompressed_data_size_in_bytes()`) to the partition the batch is routed to, before the batch becomes visible downstream. After Build Layout Completion the record is final, so the demand is a fixed number per join: it does not depend on when the join is asked, on whether the build CONCAT has claimed a batch, on a batch having been moved to host memory, or on a lock held on a batch. Memory Admission reads no batch and no repository. A routed batch whose size could not be read is recorded as the largest size, which no GPU admits.
+
+**Residency is not read.** Every routed byte is charged its landing, whether or not it is on its GPU now. A build batch waiting for its CONCAT is idle repository data, the first thing the downgrade executor moves to host memory, so its residency at the moment of the reading says nothing about where it is when its CONCAT runs. Bytes that are on the GPU at the reading are also part of `used(g)`, so the rule counts them twice: it is too strict by at most the build bytes GPU g holds at that moment, and never too lenient. No hash table is built while a join can still be activated early, so no byte has to be dropped from the sum.
+
+The number of copies is an internal constant (`build_copies` in `src/op/early_probe_activation.hpp`). The other inputs are the join's partition placement and each GPU space's `get_available_memory()`; the capacity and the stop threshold come from Sirius's configuration of the space because cuCascade does not expose them (`get_max_memory()` is the reservation limit, not the capacity). If a query runs on a GPU that has no memory space or no configuration, no join of that query is activated early.
+
+Memory Admission is decided once per join, by one reading at the first request that finds every other condition true. A refusal is final: the join is closed with verdict `memory_refused` and starts its probe side by Ordinary Probe Activation. There is no timer and no memory-release notification; the demand no longer changes, so reading the rule again could only wait for other work to release memory. An activation is not revoked.
+
+**A failed query.** A pipeline also counts as finished when its query fails, for example after a build PARTITION task ran out of memory for good, and that task has deposited nothing. Build Layout Completion therefore requires that every input the build PARTITION's tasks claimed has been routed (`routing_record::input_routed()`). Otherwise the join stays at `build_layout_pending` and is never activated early, instead of being admitted for a build that looks empty.
+
+The `[early_probe]` log line (see [Task Creator](task-creator.md#early-probe-activation)) reports the reading on the GPU that decided it, the one with the least `stop(g) - used(g) - demand(g)`: its device ID, its `demand(g)`, and its `stop(g) - used(g)`, which is negative when that GPU is already above its stop threshold. The join was admitted exactly when the demand on that line does not exceed the room on it.
+
+The rule bounds the build only. It does not reserve anything: two joins evaluated at the same moment are each admitted against the same free memory, and the early probe output itself is limited by the ordinary reservation and downgrade rules alone.
+
 ### Spill Copy Granularity
 
 **Files:** `src/data/spill_chunked_converters.hpp`, `src/data/spill_chunked_converters.cpp`, `src/data/chunked_spill_copy.hpp`
