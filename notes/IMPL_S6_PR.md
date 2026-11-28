@@ -132,3 +132,16 @@ S6 proper (branch `prod/s6`, on top of the contract branch):
   (`flock .. shapes.sh base|all|filter|off|cpu [pinned]`, `shapes_cmp.py base all filter off`), shadow rule check
   (q21 j18 / q8 j41 `reason=shadowed` in DEBUG logs), pressure (`CFG=$R/runs/s6/pressure/test_config_20g.yaml`),
   full unit suite (`pixi run make test` under lock) + `[multi_gpu]`, pre-commit -a, final rebuild of final tree.
+- 20:25 TIMING SESSION DONE (tag g1; 22 queries x 4 arms x 2 processes x 6 iterations, 176 processes rc=0, one lock hold per
+  query, order base,all,filter,off,off,filter,all,base). Tables `$R/runs/s6/out/{g1_all,g2_filter,g4_off,g3_all,g3_filter,
+  g3_off,g7_mem}.md`. G1 all_joins vs base: 14881 -> 14335 = **-546 ms (-3.67%)**, no query worse, 22/22 results same
+  -> PASS, hint route kept, variant B NOT needed. G2 filter_joins: -267 ms. G4 off: +3 ms. G3: 55 distinct joins
+  activated in every hot window (660 activations / 12 windows), 0 held, 3 per pass closed with evaluations=0
+  (MIXED_JOIN / never BUILD_PROBE), max demand 9.7 GiB, min headroom 40.7 GiB. G7 q18 resident batches worst GPU
+  15.7 -> 18.5 / 19.6 GiB (+2.8 / +3.9; bound 3.5: marginal in 1 of 2 processes), 0 OOM lines.
+- History split DONE and verified in `$R/wt-s6-split` (branch `split/s6`, head b25915b4; per-commit build + focused
+  tests in `$R/runs/s6/split.status`): 33675a0d closure wake, 7dc9844e policy, ed0fcef8 walk + latch, 31ce1984 join
+  + wiring (default off), adb67540 default filter_joins, f8784aea default all_joins, b25915b4 docs. Its tree = the
+  measured tree + comment-only header change + removal of one unused test constant. STILL TO DO: point `prod/s6` at
+  it, final full build + full unit suite there, pre-commit -a.
+- Running: trace pass (tag lp), shapes (base/all/filter/off done or running; cpu + pinned pending), pressure pr20 / pr10.
