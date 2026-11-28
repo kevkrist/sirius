@@ -514,6 +514,21 @@ struct sirius_dynamic_filter_set::state {
   std::atomic<bool> accepting{true};
   /// Set once, under `mutex`, when registration is frozen and every producer has finished.
   std::atomic<bool> terminal{false};
+  std::atomic<std::size_t> review_terminal_reads{0};
+  std::atomic<std::size_t> review_nonterminal_reads{0};
+  ~state()
+  {
+    if (!producers.empty()) {
+      SIRIUS_LOG_INFO(
+        "[review_s6] channel summary: producers={} completed={} filters={} nonterminal_reads={} "
+        "terminal_reads={}",
+        producers.size(),
+        completed_producers,
+        filter_count.load(),
+        review_nonterminal_reads.load(),
+        review_terminal_reads.load());
+    }
+  }
 
   /// Records the terminal transition. The caller holds `mutex`.
   void note_if_terminal() noexcept
@@ -597,6 +612,9 @@ dynamic_filter_snapshot sirius_dynamic_filter_set::snapshot() const
     }
   }
   result._terminal = _state->terminal.load(std::memory_order_relaxed);
+  // REVIEW PROBE (review/s6 only): count Consumer reads by Channel state; summary at destruction.
+  (result._terminal ? _state->review_terminal_reads : _state->review_nonterminal_reads)
+    .fetch_add(1, std::memory_order_relaxed);
   return result;
 }
 
