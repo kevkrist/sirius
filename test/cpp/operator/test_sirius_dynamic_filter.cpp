@@ -199,6 +199,51 @@ TEST_CASE("each dynamic filter producer completes exactly once for every outcome
   }
 }
 
+TEST_CASE("the lock-free terminal flag of a channel agrees with its snapshots",
+          "[dynamic_filter][channel_lifecycle]")
+{
+  using completion  = sirius_dynamic_filter_set::completion;
+  auto const agrees = [](sirius_dynamic_filter_set const& set) {
+    return set.terminal() == set.snapshot().terminal();
+  };
+
+  SECTION("a channel without producers is terminal once frozen")
+  {
+    sirius_dynamic_filter_set set;
+    REQUIRE_FALSE(set.terminal());
+    set.freeze_registration();
+    REQUIRE(set.terminal());
+    REQUIRE(agrees(set));
+  }
+
+  SECTION("the last producer to finish makes a frozen channel terminal")
+  {
+    sirius_dynamic_filter_set set;
+    auto first  = set.register_producer({0});
+    auto second = set.register_producer({1});
+    REQUIRE(agrees(set));
+    set.freeze_registration();
+    REQUIRE_FALSE(set.terminal());
+    first.finish(completion::PUBLISHED);
+    REQUIRE_FALSE(set.terminal());
+    REQUIRE(agrees(set));
+    second.finish(completion::FAILED);
+    REQUIRE(set.terminal());
+    REQUIRE(agrees(set));
+  }
+
+  SECTION("producers that finish before the freeze make the channel terminal at the freeze")
+  {
+    sirius_dynamic_filter_set set;
+    set.register_producer({0}).finish(completion::CANCELLED);
+    REQUIRE_FALSE(set.terminal());
+    REQUIRE(agrees(set));
+    set.freeze_registration();
+    REQUIRE(set.terminal());
+    REQUIRE(agrees(set));
+  }
+}
+
 TEST_CASE("dropping a producer during construction unwinding resolves its registration",
           "[dynamic_filter][channel_lifecycle]")
 {
