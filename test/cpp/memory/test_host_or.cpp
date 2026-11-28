@@ -156,24 +156,25 @@ TEST_CASE("inline_host_or_executor runs every part on the calling thread", "[hos
 }
 
 #if defined(__linux__)
-TEST_CASE("host_or_workers helpers are not confined to the CPUs of the thread that starts them",
-          "[host_or]")
+TEST_CASE("host_or_workers helpers run on the CPUs of the thread that starts them", "[host_or]")
 {
   cpu_set_t process;
   CPU_ZERO(&process);
   REQUIRE(sched_getaffinity(getpid(), sizeof(process), &process) == 0);
-  if (CPU_COUNT(&process) < 2) { return; }
+  // Two CPUs of the process: fewer than it may use, and more than one.
+  cpu_set_t two;
+  CPU_ZERO(&two);
+  for (int cpu = 0; cpu < CPU_SETSIZE && CPU_COUNT(&two) < 2; ++cpu) {
+    if (CPU_ISSET(cpu, &process)) { CPU_SET(cpu, &two); }
+  }
+  if (CPU_COUNT(&two) < 2) { return; }
   std::unique_ptr<host_or_workers> workers;
-  // The engine starts its workers from a thread bound to one CPU.
   std::jthread{[&] {
-    cpu_set_t one;
-    CPU_ZERO(&one);
-    CPU_SET(sched_getcpu(), &one);
-    REQUIRE(pthread_setaffinity_np(pthread_self(), sizeof(one), &one) == 0);
+    REQUIRE(pthread_setaffinity_np(pthread_self(), sizeof(two), &two) == 0);
     workers = std::make_unique<host_or_workers>(3);
   }}.join();
   auto const caller = std::this_thread::get_id();
-  std::atomic<int> helper_cpus{0};
+  std::atomic<bool> helper_on_two{false};
   std::atomic<int> helped{0};
   // Parts that outlast a helper's wake-up, so that helpers take some.
   for (int round = 0; round < 50 && helped.load() == 0; ++round) {
@@ -183,11 +184,11 @@ TEST_CASE("host_or_workers helpers are not confined to the CPUs of the thread th
       cpu_set_t mine;
       CPU_ZERO(&mine);
       (void)pthread_getaffinity_np(pthread_self(), sizeof(mine), &mine);
-      helper_cpus.store(CPU_COUNT(&mine));
+      helper_on_two.store(CPU_EQUAL(&mine, &two));
       helped.fetch_add(1);
     });
   }
   REQUIRE(helped.load() > 0);
-  CHECK(helper_cpus.load() == CPU_COUNT(&process));
+  CHECK(helper_on_two.load());
 }
 #endif

@@ -92,6 +92,11 @@ class inline_host_or_executor {
  * A helper sleeps while there are no jobs. After finishing a part it keeps polling for the next job
  * for `spin_window` before it sleeps again, because the jobs of one publication follow each other
  * faster than a sleeping thread wakes up.
+ *
+ * Helpers run on the CPUs of the thread that constructs the workers, as every new thread does; this
+ * class places nothing. The engine constructs its workers with its memory manager, which
+ * `SiriusContext::initialize` builds while bound to the worker startup CPUs, the set its thread
+ * pools start from. Workers constructed by a thread bound to one CPU share that CPU with it.
  */
 class host_or_workers {
  public:
@@ -114,7 +119,8 @@ class host_or_workers {
   [[nodiscard]] static std::shared_ptr<host_or_workers> shared();
 
   /**
-   * @brief Starts `threads - 1` helpers.
+   * @brief Starts `threads - 1` helpers, or as many of them as the system allows; starting fewer
+   * logs one warning.
    *
    * @param threads Threads one job may use, the submitter included; at least 1
    */
