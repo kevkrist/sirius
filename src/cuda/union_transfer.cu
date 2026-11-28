@@ -241,15 +241,17 @@ class union_run {
       create_completion_events();
       return true;
     }
-    for (std::size_t index = 0; index < plan.islands.size(); ++index) {
+    for (std::size_t index = 0; index < plan.islands.size();) {
       if (plan.islands[index].sources.empty()) {
         _islands.emplace_back(device_of(plan.islands[index].leader), plan.islands[index]);
       } else if (!add_merging_island(plan.islands[index])) {
-        // Its members follow as single-member islands, which need no scratch.
+        // Its members replace it as single-member islands, which need no scratch; the first of
+        // them is now at `index`.
         plan             = plan.split(index);
         _report.degraded = true;
-        --index;
+        continue;
       }
+      ++index;
     }
     _inputs       = plan.inputs();
     _crosses_host = plan.crosses_host();
@@ -792,12 +794,12 @@ void validate(union_request const& request)
 
 }  // namespace
 
-std::optional<union_report> unite(union_request const& request, union_or_runner runner)
+std::optional<union_report> unite(union_request const& request, union_or_runner or_executor)
 {
   validate(request);
   std::unique_ptr<union_run> run;
   try {
-    run = std::make_unique<union_run>(request, runner);
+    run = std::make_unique<union_run>(request, or_executor);
     if (!run->prepare()) { return std::nullopt; }
   } catch (std::bad_alloc const&) {
     // Nothing was submitted: a refused host allocation only refuses the call.

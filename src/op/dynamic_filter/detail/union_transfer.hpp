@@ -19,8 +19,8 @@
  * @brief Makes equally shaped byte arrays on several GPUs equal to their bitwise OR.
  *
  * `accumulated_bloom_builder::finish` is the only caller: its arrays are the per-GPU Bloom
- * partials. `unite` knows nothing about filters. Using the vocabulary of `union_plan.hpp`, it moves
- * every array chunk by chunk through up to three stages:
+ * partials. Using the vocabulary of `union_plan.hpp`, `unite` moves every array chunk by chunk
+ * through up to three stages:
  *
  * 1. Merge: inside an island, each contributing member's chunk is copied device to device into the
  *    leader's scratch and ORed into the leader's chunk on the GPU.
@@ -143,15 +143,22 @@ struct union_or_runner {
  *
  * @pre The root's GPU is current; every member's stream already orders all earlier writes of its
  * arrays; no other thread uses the arrays or streams
- * @throw accumulation_cuda_error if a CUDA call fails; submitted work is joined first
+ * @throw accumulation_invariant_error if the request is inconsistent, or the cross stage is needed
+ * and `request.host` has no fixed-size blocks; nothing was submitted
+ * @throw cucascade::cuda_error if an event cannot be created while the workspace is prepared;
+ * nothing was submitted
+ * @throw rmm::cuda_error if a stream cannot be acquired while the workspace is prepared; nothing
+ * was submitted
+ * @throw accumulation_cuda_error if a CUDA call fails once transfers are being submitted; the
+ * submitted work is joined first. Every array then holds at least its earlier bits and at most the
+ * union, so a later call over the same request completes it
  * @throw unjoined_gpu_work if that join fails. The call has then abandoned its workspace without
  * freeing it, and the caller must keep the arrays allocated
- * @throw accumulation_invariant_error if the request is inconsistent, or the cross stage is needed
- * and `request.host` has no fixed-size blocks
  * @param request The arrays and where they live
  * @param or_executor Splits each host OR over threads; see `union_or_runner::of`
- * @return The report, or nullopt, with nothing submitted and nothing held, iff the smallest pinned
- * window or a host allocation during preparation was refused
+ * @return The report, or nullopt, with nothing submitted and nothing held, iff the pinned window
+ * was refused at one chunk in flight or any other allocation of the preparation, on the host or on
+ * a device, threw `std::bad_alloc`. Refused merge scratch is not such a case: it splits the island
  */
 [[nodiscard]] std::optional<union_report> unite(union_request const& request,
                                                 union_or_runner or_executor);
