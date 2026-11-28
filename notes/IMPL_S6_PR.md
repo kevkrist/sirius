@@ -318,3 +318,4 @@ never a candidate, so the Memory Admission never had to refuse; its closest call
   earlier backup; local branch `split/s6` (wt-s6-split) = prod/s6. Both can be deleted.
   NEXT (orchestrator): reviewer agent on `prod/s6-contract-2570..prod/s6` and on the two contract commits; move C1 / C2
   into #2570; decide on open items 2, 3, 5 of section 5.
+- 22:10 final build sanity (one process, q9, wt-s6 at b25915b4): hot 1302 / 1303 / 1283 ms (measured all-arm median 1302), 20 activation lines, result = base. Nothing left running.
