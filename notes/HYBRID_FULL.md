@@ -14,3 +14,4 @@
   (`bin/drive2.sh`), gates redone (`bin/unit.sh`, `bin/gate.sh nondf|logpass`). m1 is NOT pooled into the tables.
 - 15:10 worktree created; first build attempt failed only because the recursive submodule checkout was still running.
 - 22:12 resumed by a fresh agent: submodules now complete; rebuild of 905b9ade started (bin/build.sh, waits on the machine lock). abba.sh changed to ONE lock hold per query (forward then reversed arms). T binary $R/repo ae939824 is built (14:50).
+- 22:21 build rc=0 at 22:21, HEAD 905b9ade clean. m2 chunk 1 started (drive2.sh).
