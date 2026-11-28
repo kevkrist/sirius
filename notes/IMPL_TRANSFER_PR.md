@@ -316,3 +316,6 @@ Not run: the whole unit suite (`make test`), sanitizers, per-commit builds of th
   Running: per-commit builds of the 6 commits (runs/xfer_rr/bin/percommit_xfer.sh -> logs/percommit_xfer.txt, in wt-review-xfer detached), ABBA r1 (abba) q21 7 10 6
   (runs/xfer_rr/r1_*), then r2 (baab) and the 22-query identity pass `abba_q.sh id main=wt-main xfer=wt-xfer ab 2 $(seq 1 22)`; table: `bin/table.py main xfer r1 r2`, `bin/identity.py`.
   Stack rebuild (prod/stack2-*) delegated to a subagent with $R/notes/xfer_rebase/STACK2_BRIEF.md. Proposals F2/F3/F4: notes/xfer_rebase/proposals_F2_F3_F4.md (to be merged into "Review resolution").
+- 21:00 ABBA r1 (abba) + r2 (baab) main f1595eb3 vs prod/xfer-main 3acf9c06, n=16/arm, all rc=0, results same: q6 377.6/377.7 (+0.1), q7 742.0/701.9 (-40.1), q10 904.8/881.8 (-23.1),
+  q21 1429.8/1237.1 (-192.7). Headline holds. Per-commit builds of the 6 transfer commits: all rc=0 (runs/xfer_rr/logs/percommit_xfer.txt); at the "add unite" commit its own tests pass.
+  Running: identity pass (runs/xfer_rr/id_*; `python3 bin/identity.py`), stack2 subagent.
