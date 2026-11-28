@@ -668,10 +668,10 @@ index 92b577b8..e0ad8152 100644
      return;
 diff --git a/test/cpp/operator/test_dynamic_filter_unite.cpp b/test/cpp/operator/test_dynamic_filter_unite.cpp
 new file mode 100644
-index 00000000..1fd68f04
+index 00000000..bceec2a0
 --- /dev/null
 +++ b/test/cpp/operator/test_dynamic_filter_unite.cpp
-@@ -0,0 +1,349 @@
+@@ -0,0 +1,354 @@
 +/*
 + * Copyright 2026, Sirius Contributors.
 + *
@@ -943,12 +943,17 @@ index 00000000..1fd68f04
 +    data.reset(mask, std::chrono::microseconds{500});
 +    auto const baseline = fixture.allocated_bytes();
 +    rmm::cuda_set_device_raii root_guard{rmm::cuda_device_id{static_cast<int>(root)}};
-+    // A task reservation that admits nothing beyond what its stream already holds.
-+    auto refusing_task = sirius::op::detail::scoped_replica_reservation::try_acquire(
-+      fixture.gpu(static_cast<int>(root)), 256, fixture.publication_stream(static_cast<int>(root)));
-+    REQUIRE(refusing_task);
++    // A task reservation that admits nothing more: while it lives, the root's scratch is refused.
++    std::optional<sirius::op::detail::scoped_replica_reservation> refusing_task;
 +    std::optional<rmm::device_async_resource_ref> scratch;
-+    if ((refuse & 1U) != 0) { scratch = refusing_task->allocator(); }
++    if ((refuse & 1U) != 0) {
++      refusing_task = sirius::op::detail::scoped_replica_reservation::try_acquire(
++        fixture.gpu(static_cast<int>(root)),
++        256,
++        fixture.publication_stream(static_cast<int>(root)));
++      REQUIRE(refusing_task);
++      scratch = refusing_task->allocator();
++    }
 +    std::optional<union_report> report;
 +    {
 +      std::vector<decltype(fixture.gpu(0).make_reservation_or_null(0))> hogs;
