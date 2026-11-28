@@ -1518,10 +1518,10 @@ index 00000000..d7fb3d70
 +}  // namespace sirius::op
 diff --git a/test/cpp/operator/test_early_probe_activation.cpp b/test/cpp/operator/test_early_probe_activation.cpp
 new file mode 100644
-index 00000000..ed557add
+index 00000000..6d2cd1bf
 --- /dev/null
 +++ b/test/cpp/operator/test_early_probe_activation.cpp
-@@ -0,0 +1,901 @@
+@@ -0,0 +1,912 @@
 +/*
 + * Copyright 2026, Sirius Contributors.
 + *
@@ -1674,6 +1674,7 @@ index 00000000..ed557add
 +  }
 +
 +  sirius::pipeline::sirius_pipeline_build_state build_state;
++  std::size_t next_operator_id = 0;
 +  std::vector<std::shared_ptr<controllable_pipeline>> pipelines;
 +  std::vector<duckdb::unique_ptr<sirius_physical_operator>> owned;
 +  std::vector<std::unique_ptr<cucascade::shared_data_repository>> repositories;
@@ -1738,6 +1739,16 @@ index 00000000..ed557add
 +  wired.join().early_probe = mode;
 +  wired.probe_concat = &wired.join().children[0]->Cast<op::sirius_physical_concat>();
 +  wired.build_concat = &wired.join().children[1]->Cast<op::sirius_physical_concat>();
++
++  // Numbered as pipeline conversion would number them.
++  for (sirius_physical_operator* member : std::initializer_list<sirius_physical_operator*>{
++         &wired.join(),
++         wired.build_concat,
++         wired.probe_concat,
++         wired.tree.build_partition,
++         wired.tree.probe_partition}) {
++    member->operator_id = graph.next_operator_id++;
++  }
 +
 +  wired.build_layout   = graph.pipeline({wired.tree.build_partition});
 +  wired.build_delivery = graph.pipeline({wired.build_concat});
@@ -1808,7 +1819,7 @@ index 00000000..ed557add
 +      .build_key_domain        = {},
 +      .build_key_proven_unique = false}},
 +    std::move(targets),
-+    sirius::test::replica::get_replica_spaces(*gpu.memory_manager)};
++    sirius::test::replica::get_replica_spaces(*gpu.memory_manager, 1)};
 +}
 +
 +[[nodiscard]] std::vector<op::sirius_dynamic_filter_set const*> channels_of(
