@@ -75,7 +75,7 @@ Counts: P0 0, P1 0, P2 4, P3 2, nits 4. No finding is a wrong-result, race, use-
 
 ## Pre-existing concerns (not introduced by this PR)
 - Compute Sanitizer reports "CUDA Stream does not belong to the expected context" at `cudaStreamDestroy` in `cucascade::memory::memory_space::~memory_space()` and engine teardown (117 reports in one test process): streams destroyed without their GPU current. Files not touched by the PR.
-- `join_on_failure` synchronizes streams of other GPUs with the root GPU current (same on main). R5 shows it works on this driver (0 invalid joins in 1300+ injected failures).
+- `join_on_failure` synchronizes streams of other GPUs with the root GPU current (same on main). R5 shows it works on this driver (0 invalid joins in 1000+ injected failures).
 
 ## Validation and new probes
 All GPU runs under `flock $R/machine.lock`. Logs: `$R/runs/review_xfer/logs/`, summary `tests.txt`. Scripts: `$R/runs/review_xfer/bin/`.
