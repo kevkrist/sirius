@@ -51,6 +51,17 @@ target_include_directories(
             "${SIRIUS_DUCKDB_SOURCE_DIR}/extension/parquet/include"
             "${SIRIUS_DUCKDB_SOURCE_DIR}/third_party/parquet"
             "${SIRIUS_DUCKDB_SOURCE_DIR}/third_party/thrift")
+# REVIEW-ONLY (review/s6-tsan): conda clang keeps `-isystem $CONDA_PREFIX/include` ahead of the
+# DuckDB third-party directories above (conda gcc demotes it), so <re2/re2.h>, <fmt/...> and thrift
+# resolve to the environment's copies and the clang presets do not compile. SIRIUS_REVIEW_INC names
+# a directory holding copies of duckdb/third_party, searched first as plain -I directories.
+if(DEFINED ENV{SIRIUS_REVIEW_INC})
+  foreach(_dir fmt/include re2 concurrentqueue fastpforlib yyjson/include utf8proc/include parquet
+               thrift)
+    target_compile_options(sirius_duckdb_dependency INTERFACE "-I$ENV{SIRIUS_REVIEW_INC}/${_dir}")
+  endforeach()
+endif()
+
 target_compile_definitions(
   sirius_duckdb_dependency
   INTERFACE $<$<OR:$<CONFIG:Debug>,$<BOOL:${FORCE_DEBUG}>>:DEBUG>
