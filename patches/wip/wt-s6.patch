@@ -19,6 +19,166 @@ index 994ae61f..a5e62c99 100644
      test/cpp/pipeline/test_oom_reschedule.cpp
      test/cpp/pipeline/test_pipeline_memory_history.cpp
      test/cpp/pipeline/test_data_size_estimator.cpp
+diff --git a/docs/super-sirius/dynamic-filters-implementation-plan.md b/docs/super-sirius/dynamic-filters-implementation-plan.md
+index 7b508f36..b96d8239 100644
+--- a/docs/super-sirius/dynamic-filters-implementation-plan.md
++++ b/docs/super-sirius/dynamic-filters-implementation-plan.md
+@@ -268,6 +268,15 @@ Wire layout and terminal notifications explicitly; subscribe-and-recheck, coales
+ requests, and notify after releasing caller/operator/session/channel locks. Preserve
+ the ordinary progress path for unsupported graphs and probe-subtree dependencies.
+ 
++As delivered (see [Task Creator](task-creator.md#early-probe-activation)), three points differ
++from the two paragraphs above. The terminal condition covers the join's own Publication Session
++and the Channel of every Started Consumer, not all Relevant Producers: a join that publishes below
++a lower join of its own probe subtree could otherwise never be activated. There is no runtime
++subscription: the join re-evaluates the conditions in its task hint, and Closure Wakes registered
++before execution guarantee a request after Build Layout Completion and after each other Producer's
++Construction Site has finished. Memory Admission sets the Build-Progress Demand aside against each
++GPU's spill-stop threshold (see [Memory Management](memory-management.md#memory-admission-of-early-probe-activation)).
++
+ Acceptance: both notification orders, unrelated and probe-subtree producers,
+ zero-filter terminals, narrowing, teardown, missed-wakeup prevention, and memory
+ pressure from buffered early probe output. Terminal does not imply profitable.
+diff --git a/docs/super-sirius/dynamic-filters.md b/docs/super-sirius/dynamic-filters.md
+index 7b54c2bc..10020e1a 100644
+--- a/docs/super-sirius/dynamic-filters.md
++++ b/docs/super-sirius/dynamic-filters.md
+@@ -327,6 +327,8 @@ The safety model has four invariants:
+ 
+ Publication resolves inside the elected build PARTITION task, before its deposit. This orders work that requires that deposit or build completion; already-runnable CONCAT or probe work can observe earlier snapshots. Under demand-driven scheduling, a `BUILD_PROBE` join's build `CONCAT` combines its whole input (`concat_all`), so it runs only after the build PARTITION pipeline, including the elected task, has finished, and its `"build"`-port push precedes activation of the immediate probe. The immediate probe therefore normally sees the completed fan-out.
+ 
++Early Probe Activation (see [Task Creator](task-creator.md#early-probe-activation)) starts the immediate probe before that push, and keeps the same visibility by checking instead of ordering: the join names its probe producer early only when its own Publication Session is Terminal and the Channel of every Started Consumer is Terminal, so a scan targeted by several joins is not started through this path before all of them have published or ended without a filter. A Terminal session that published nothing still allows the activation; the scan then runs unfiltered, as it would have after the deposit.
++
+ This ordering is specific to `BUILD_PROBE`. `STANDARD` and `MIXED_JOIN` builds also publish, but their probe work is not held behind the same edge. The explicit BUILD_FILTER stage provides the separate ordering described above for `RIGHT_SEMI` and `RIGHT_ANTI` joins.
+ 
+ ### Transitive scan targets and publication timing
+@@ -336,11 +338,12 @@ A scan reached through an intervening join, a non-`BUILD_PROBE` consumer, or wor
+ | Target relationship | Visibility |
+ |---|---|
+ | Immediate demand-driven `BUILD_PROBE` probe | Publication normally completes before probe activation |
++| Scan started by Early Probe Activation | Its Channel is Terminal when the join names its probe producer |
+ | Work requiring the elected PARTITION deposit or build completion | Publication resolves before that readiness condition; earlier runnable work may see earlier snapshots |
+ | Right semi/anti probe reached through partition-sizing demand | BUILD_FILTER completes before the build partition follows probe-sizing readiness |
+ | Transitive, cross-scheduled, or lookahead target | Opportunistic owning snapshots at each consumer checkpoint |
+ 
+-Already-processed batches are not revisited. The channel never creates a scheduling dependency, and late filters improve only later work.
++Already-processed batches are not revisited. The channel never creates a scheduling dependency, and late filters improve only later work. Early Probe Activation adds no dependency either: a join whose conditions do not hold keeps Ordinary Probe Activation.
+ 
+ On multiple GPUs, consumers select only a replica owned by their current device. Membership replicas use the shared `memory::enqueue_device_copy` helper: a successful source-pool grant selects the peer-copy API, otherwise managed pinned HOST blocks stage the entire transfer. Each leg is submitted as a batch where supported, with one completion wait per leg before return; peer copies complete in the existing replica drain. Zone-map bounds are cloned per device. A GPU with no ready local replica skips that filter rather than dereferencing remote storage.
+ 
+diff --git a/docs/super-sirius/memory-management.md b/docs/super-sirius/memory-management.md
+index 2f6f94b3..7c5c61c0 100644
+--- a/docs/super-sirius/memory-management.md
++++ b/docs/super-sirius/memory-management.md
+@@ -156,6 +156,26 @@ The downgrade executor uses a request-based model with tiered candidate fetching
+ 
+ **Pipeline integration:** When `gpu_pipeline_executor` gets a partial memory reservation (shortfall), it issues a single `request_downgrade(predicate)` where the predicate attempts `make_reservation_or_null(bytes_needed)`. The downgrade stops as soon as the reservation succeeds -- single request, no over-freeing.
+ 
++### Memory Admission of Early Probe Activation
++
++Early Probe Activation (see [Task Creator](task-creator.md#early-probe-activation)) lets probe-side output queue in repositories before a join's hash tables exist. That output is ordinary data: its tasks take reservations and its idle batches are the first spill candidates. What it must not do is occupy the memory the build still needs. So a join is activated early only if, with the build's remaining needs set aside, every GPU of the query stays at or below the usage at which spilling stops:
++
++```
++used(g)   = capacity(g) - available(g)                      live reservations + resident data
++stop(g)   = downgrade_stop_fraction(g) * capacity(g)        from the space's configuration
++demand(g) = sum over the build batches whose partition is placed on g:
++              batch bytes, if the batch is not resident on g yet
++            + 2 x batch bytes   while the batch waits for its CONCAT (output + hash table)
++            + 1 x batch bytes   once the CONCAT has deposited it (hash table)
++            (a batch of an unpinned partition is charged to every GPU)
++
++admitted  <=>  used(g) + demand(g) <= stop(g)  for every GPU g
++```
++
++`demand` is the Build-Progress Demand. The whole band between the stop and trigger thresholds (20% of capacity with the defaults 0.6 and 0.8) then remains for early probe output before ordinary downgrading even starts; beyond it the existing reservation and downgrade rules apply unchanged. The rule is the same for joins with and without a Publication Plan and uses no estimate of the probe side. The copies are internal constants (`pending_build_copies`, `deposited_build_copies` in `src/op/early_probe_activation.hpp`). The inputs are the build CONCAT's input repository, the join's build port, the join's partition placement, and each GPU space's `get_max_memory()` / `get_available_memory()`; the stop threshold comes from Sirius's configuration of the space because cuCascade does not expose it. A batch that a writer holds cannot be measured without blocking, so the join is refused for that evaluation.
++
++A refusal is never final: the rule is read again on every later request that reaches the join while it waits for its build, and Ordinary Probe Activation remains. There is no timer and no memory-release notification. An activation is not revoked.
++
+ ### Spill Copy Granularity
+ 
+ **Files:** `src/data/spill_chunked_converters.hpp`, `src/data/spill_chunked_converters.cpp`, `src/data/chunked_spill_copy.hpp`
+diff --git a/docs/super-sirius/pipeline-execution.md b/docs/super-sirius/pipeline-execution.md
+index 306a3113..c627ffc4 100644
+--- a/docs/super-sirius/pipeline-execution.md
++++ b/docs/super-sirius/pipeline-execution.md
+@@ -318,7 +318,7 @@ work is exposed by task hints and completion-driven downstream scheduling — pl
+ 
+ ### Dynamic-filter independence
+ 
+-The scheduler is filter-agnostic: it does not inspect hash joins or reorder queued work to advance dynamic-filter publication. A join's filters are published inside the elected build PARTITION task (or BUILD_FILTER task for a right semi/anti join), before its deposit. Work requiring that deposit or build completion observes the publication outcome, so an immediate `BUILD_PROBE` probe, which follows the build CONCAT's `concat_all` push, normally sees it; already-runnable CONCAT/probe work may see an earlier snapshot. A scan reached transitively through an intervening join has no such edge and samples whatever complete filters are visible at its reader and post-decode checkpoints.
++The scheduler does not reorder queued work to advance dynamic-filter publication, and no Channel or Publication Session ever notifies it. A join's filters are published inside the elected build PARTITION task (or BUILD_FILTER task for a right semi/anti join), before its deposit. Work requiring that deposit or build completion observes the publication outcome, so an immediate `BUILD_PROBE` probe, which follows the build CONCAT's `concat_all` push, normally sees it; already-runnable CONCAT/probe work may see an earlier snapshot. A scan reached transitively through an intervening join has no such edge and samples whatever complete filters are visible at its reader and post-decode checkpoints. The one place where scheduling reads filter state is Early Probe Activation: a join names its probe producer early only when its own session and the Channel of every Started Consumer are Terminal, which it checks from its task hint (see [Task Creator](task-creator.md#early-probe-activation)).
+ 
+ Issue [#1124](https://github.com/sirius-db/sirius/issues/1124) measured the former build-subtree
+ preference. It provided no coverage benefit while costing wall time and run-to-run variance, so it
+@@ -384,6 +384,12 @@ The completion check happens **before** scheduling downstream tasks to prevent s
+ 
+ This epilogue is the usual signaller, but not the only one — see the completion contract below.
+ 
++### Closure Wake
++
++An operator can ask that another operator be requested once its own pipeline has finished: `sirius_physical_operator::request_on_pipeline_close(target)`, registered before the query starts. When `sirius_pipeline::update_pipeline_status` makes the transition to finished, it collects the targets of the pipeline's operators under the status lock and, after releasing it and before notifying downstream pipelines, posts one `task_creator::schedule(target)` per distinct target that has not finalized (`post_closure_wakes`). A Closure Wake stores no code and captures nothing: it is an ordinary creation request, so the submission gate drops it for a retiring query, `discard_pending_tasks` removes a queued one, and a processed one holds a work lease. A failure to post is reported to the query like a failed downstream scheduling. Both finish paths post it: a completing task (`original_pipeline = true`) and the task creator's re-evaluation.
++
++Early Probe Activation uses Closure Wakes to have a waiting hash join asked again (see [Task Creator](task-creator.md#early-probe-activation)). Finalize listeners (`add_finalize_listener`) remain for code that must run inside the finalization itself.
++
+ ### Completion Contract
+ 
+ `sirius_pipeline::update_pipeline_status()` owns the transition to `pipeline_finished`. A
+diff --git a/docs/super-sirius/task-creator.md b/docs/super-sirius/task-creator.md
+index fa2f5e75..20276d0c 100644
+--- a/docs/super-sirius/task-creator.md
++++ b/docs/super-sirius/task-creator.md
+@@ -120,6 +120,34 @@ SCHEDULING/SCHEDULED: → WAITING_FOR_INPUT_DATA (probe source)
+ BUILT: probe_size>0 → READY
+ ```
+ 
++#### Early Probe Activation
++
++**Files:** `src/op/early_probe_activation.hpp`, `src/op/early_probe_activation.cpp`
++
++Without it, a BUILD_PROBE join names its probe producer only after its build data is deposited (Ordinary Probe Activation), so the probe-side scans sit idle while the build CONCAT moves and concatenates the partitions. With Early Probe Activation the join names its probe producer once, earlier. Nothing else changes: probe batches wait in the ordinary repositories, and each partition still probes only its own built hash table.
++
++While its hint would wait for the build, the join asks `early_probe_activation::claim`, which activates the join when all of these hold:
++
++| Condition | Read from |
++|---|---|
++| The join is eligible (fixed before the query starts) | build-first hash join with a build CONCAT, neither MARK nor a Right-Family Join; the internal mode allows it |
++| Build Layout Completion | the build PARTITION's pipeline has finished |
++| The join's own Publication Session is Terminal | `dynamic_filter_publication_session::terminal()` |
++| The Channel of every Started Consumer is Terminal, or that Consumer's pipeline has finished | `sirius_dynamic_filter_set::terminal()` |
++| Memory Admission | see [Memory Management](memory-management.md#memory-admission-of-early-probe-activation) |
++
++The claim succeeds at most once; the hint then names the probe producer for that one request and the build producer for every later one, as before. A deposited build closes the claim for good (`close`), so Ordinary Probe Activation always remains available: a join that is never activated early behaves exactly as without this feature. The conditions are evaluated afresh on every request that reaches the join while it waits for its build; only lock-free state and repository sizes are read, under the join's `op_state_mutex`.
++
++**Started Consumers.** The Consumers (scans and filter operators) that naming the probe producer can start before any lower build-first hash join activates its own probe side. `started_consumers` walks from the probe producer through every operator's input ports; at a build-first hash join it follows only the build side, because that join's probe side starts later, by the join's own activation. Every other operator is followed through all its ports. This may list a Consumer that in fact starts later, which can only delay an activation; it never omits one. The rule replaces "all Relevant Producers are Terminal": a join that publishes into a scan below a lower join of its own probe subtree shares that Channel with the lower join, which cannot become Terminal before this join has started its probe side.
++
++**Requests that re-evaluate a waiting join.** `wire_early_probe_activation` (called by `sirius_engine::initialize_internal` once the ports exist) registers Closure Wakes (see [Pipeline Execution](pipeline-execution.md#closure-wake)) that request the join when (1) its own build PARTITION's pipeline finishes, and (2) the Construction Site pipeline of any other join that publishes into a Started Consumer's Channel finishes; a finalized Construction Site leaves its session Terminal (see [Dynamic Filters](dynamic-filters.md#publication-ownership-and-completion)). The join is also asked (3) by every ordinary request that walks through it and (4) as output consumer of each completed build CONCAT task. Memory has no notification: a join refused by Memory Admission is asked again by (3) and (4), and otherwise starts its probe side by Ordinary Probe Activation.
++
++**The build still progresses.** After the build PARTITION's pipeline has finished, the closure itself requests the build CONCAT (through the completing task's epilogue or `notify_downstream_pipelines`), and a `concat_all` CONCAT whose producer has finished creates all its tasks from one request. The one redirected hint therefore withholds nothing from the build.
++
++**Internal mode.** `operator_params::early_probe` (`off`, `filter_joins`, `all_joins`; default `all_joins`) is engine-owned and has no YAML key. For ablation it can be changed per session with `SET sirius_test_early_probe_activation = '<mode>'`, which exists only under `SIRIUS_ENABLE_TEST_OPTIONS=1`. `filter_joins` restricts the feature to joins with an enabled Publication Plan.
++
++**Observability.** One INFO line per armed join when it leaves the armed state: `[early_probe] join N activated|closed verdict=<verdict> evaluations=<n> filter_plan=<bool> started_consumers=<n> pending_channels=<n> demand_gib=<largest per-GPU Build-Progress Demand> headroom_gib=<smallest per-GPU room below the spill-stop threshold>`. `verdict` is the last evaluation: `open`, `build_layout_pending`, `session_pending`, `channels_pending`, or `memory_refused`. `evaluations` counts the requests that found the join waiting for its build; a join closed with `evaluations=0` never waited for a build in BUILD_PROBE mode (it ran in STANDARD or MIXED mode, or its build was empty). The counters `early_probe_activations` and `early_probe_activations_closed` sit with the dynamic-filter counters.
++
+ ### HASH_JOIN (STANDARD mode)
+ 
+ Overrides both task-driver methods. The CONCAT inputs are PARTIAL barriers; newly arrived batch IDs extend the per-partition pair schedule in `join_cross_schedule`. Each build/probe pair is issued once, and a batch is retired after its opposite producer finishes and all its pairings have been issued.
+@@ -217,7 +245,7 @@ Same pattern as MERGE_SORT: drains all batches from one partition per call.
+ 
+ ### Scan Scheduling Strategy
+ 
+-At query startup, exactly one scan is scheduled (`start_query()` schedules `scans.front()`). Every other scan is activated by the `get_next_task_hint()` topology-driven hint chain — avoiding excessive memory consumption from eagerly scanning all tables — or, under the `lookahead` strategy, by `schedule_lookahead()` when the task queue runs empty (see below).
++At query startup, exactly one scan is scheduled (`start_query()` schedules `scans.front()`). Every other scan is activated by the `get_next_task_hint()` topology-driven hint chain — avoiding excessive memory consumption from eagerly scanning all tables — or, under the `lookahead` strategy, by `schedule_lookahead()` when the task queue runs empty (see below). The hint chain reaches a hash join's probe-side scans either after the join's build is deposited or, for an eligible BUILD_PROBE join, through [Early Probe Activation](#early-probe-activation), which is bounded by its own Memory Admission.
+ 
+ ```
+ while running:
+@@ -299,6 +327,7 @@ See [Query lifetime and retirement](query-lifecycle.md) for the full sequence.
+ | `src/op/sirius_physical_operator.hpp` | Base `get_next_task_hint()`, `get_next_task_input_data()` |
+ | `src/op/sirius_physical_operator.cpp` | Base implementations |
+ | `src/op/sirius_physical_hash_join.cpp` | BUILD_PROBE hint/data overrides |
++| `src/op/early_probe_activation.cpp` | Early Probe Activation: conditions, Started Consumers, Closure Wake wiring |
+ | `src/op/sirius_physical_partition.cpp` | Sibling sync, adaptive count |
+ | `src/op/sirius_physical_concat.cpp` | Byte-threshold batching |
+ | `src/op/sirius_physical_sort_sample.cpp` | N-batch sampling |
 diff --git a/src/op/CMakeLists.txt b/src/op/CMakeLists.txt
 index e6fed840..48127c76 100644
 --- a/src/op/CMakeLists.txt
@@ -31,6 +191,40 @@ index e6fed840..48127c76 100644
            sirius_physical_empty_result.cpp
            sirius_physical_filter.cpp
            sirius_physical_gpu_values.cpp
+diff --git a/src/op/dynamic_filter/GLOSSARY.md b/src/op/dynamic_filter/GLOSSARY.md
+index 200d8a69..1384bb8c 100644
+--- a/src/op/dynamic_filter/GLOSSARY.md
++++ b/src/op/dynamic_filter/GLOSSARY.md
+@@ -218,10 +218,25 @@ partitions. Distinct from the earlier choice of the partition layout itself.
+ _Avoid_: layout stable, layout resolved
+ 
+ **Early Probe Activation**:
+-Starting a hash join's probe-side work after Build Layout Completion, once all Relevant Producers
+-are Terminal and its Memory Admission is granted, but before the build data is deposited. Hash
+-probing itself still waits for each partition's built hash table.
+-_Avoid_: early probe start, early production, subtrees-b
++Starting a hash join's probe-side work after Build Layout Completion, once the join's own
++Publication Session is Terminal, the Channel of every Started Consumer is Terminal, and its Memory
++Admission is granted, but before the build data is deposited. Hash probing itself still waits for
++each partition's built hash table.
++_Avoid_: early probe start, early production, early probe release, subtrees-b
++
++**Started Consumer**:
++A Consumer that a join's Early Probe Activation can start before any lower build-first hash join
++activates its own probe side. Consumers behind such a lower join's probe side are not among them.
++_Avoid_: started scan, relevant endpoint
++
++**Build-Progress Demand**:
++Per GPU, the memory a join's build still needs there until every hash table is built; the Memory
++Admission of Early Probe Activation sets it aside.
++
++**Closure Wake**:
++A task-creation request for a fixed operator that a pipeline posts when it finishes, after
++releasing its status lock.
++_Avoid_: finalize callback, completion subscription
+ 
+ **Ordinary Probe Activation**:
+ Starting a hash join's probe-side work only after its build data has been deposited; the rule that
 diff --git a/src/op/dynamic_filter/dynamic_filter_stats.hpp b/src/op/dynamic_filter/dynamic_filter_stats.hpp
 index 93ed5d33..45842bcb 100644
 --- a/src/op/dynamic_filter/dynamic_filter_stats.hpp
@@ -98,10 +292,20 @@ index 38a466d1..d31b01a2 100644
      {&build, &probe},
      probe_drives ? 1 : 0,
 diff --git a/src/op/sirius_physical_hash_join.cpp b/src/op/sirius_physical_hash_join.cpp
-index 617e11c9..eac1c76c 100644
+index 617e11c9..0ef82f67 100644
 --- a/src/op/sirius_physical_hash_join.cpp
 +++ b/src/op/sirius_physical_hash_join.cpp
-@@ -1018,6 +1018,45 @@ bool sirius_physical_hash_join::publishes_dynamic_filters() const
+@@ -44,7 +44,9 @@
+ #include "op/dynamic_filter/dynamic_filter_publisher.hpp"
+ #include "op/join/kept_build_marks.hpp"
+ #include "op/key_preparation.hpp"
++#include "op/sirius_physical_concat.hpp"
+ #include "op/sirius_physical_nested_loop_join.hpp"
++#include "op/sirius_physical_partition.hpp"
+ #include "pipeline/sirius_meta_pipeline.hpp"
+ #include "pipeline/sirius_pipeline.hpp"
+ #include "planner/sirius_plan_projection_utils.hpp"
+@@ -1018,6 +1020,45 @@ bool sirius_physical_hash_join::publishes_dynamic_filters() const
    return _dynamic_filter_session.plan().enabled();
  }
  
@@ -147,7 +351,7 @@ index 617e11c9..eac1c76c 100644
  std::vector<build_probe_slot_view> sirius_physical_hash_join::snapshot_build_probe_slots()
  {
    auto* build_port = get_port("build");
-@@ -1138,6 +1177,7 @@ std::optional<task_creation_hint> sirius_physical_hash_join::get_next_task_hint(
+@@ -1138,6 +1179,7 @@ std::optional<task_creation_hint> sirius_physical_hash_join::get_next_task_hint(
          : select_build_probe_action(snapshot_build_probe_slots(), probe_finished);
      switch (decision.action) {
        case build_probe_action::schedule_build:
@@ -155,7 +359,7 @@ index 617e11c9..eac1c76c 100644
          // Claim this partition's slot so exactly one build task is issued for it. The paired
          // get_next_task_input_data_for_build_probe scans for the SCHEDULING slot and advances it.
          _partition_build_states[decision.partition.value()].build_state.store(
-@@ -1145,12 +1185,21 @@ std::optional<task_creation_hint> sirius_physical_hash_join::get_next_task_hint(
+@@ -1145,12 +1187,21 @@ std::optional<task_creation_hint> sirius_physical_hash_join::get_next_task_hint(
          return task_creation_hint{TaskCreationHint::READY, this};
        case build_probe_action::schedule_probe:
        case build_probe_action::schedule_emit:
@@ -177,7 +381,7 @@ index 617e11c9..eac1c76c 100644
          auto* producer = &probe_port->src_pipeline->get_operators()[0].get();
          return task_creation_hint{TaskCreationHint::WAITING_FOR_INPUT_DATA, producer};
        }
-@@ -2780,6 +2829,7 @@ void sirius_physical_hash_join::on_finalize_operator()
+@@ -2780,6 +2831,7 @@ void sirius_physical_hash_join::on_finalize_operator()
  {
    _dynamic_filter_session.finalize_input();
    std::scoped_lock lg(op_state_mutex);
@@ -578,10 +782,10 @@ index 6e9e94ba..d9ae8a34 100644
                      "enable_dynamic_zone_map_filter",
 diff --git a/src/op/early_probe_activation.cpp b/src/op/early_probe_activation.cpp
 new file mode 100644
-index 00000000..cdf7566f
+index 00000000..b6e49e94
 --- /dev/null
 +++ b/src/op/early_probe_activation.cpp
-@@ -0,0 +1,313 @@
+@@ -0,0 +1,316 @@
 +/*
 + * Copyright 2026, Sirius Contributors.
 + *
@@ -711,6 +915,7 @@ index 00000000..cdf7566f
 +bool early_probe_activation::claim(partition_placement const* placement) noexcept
 +{
 +  if (_state != state::armed) { return false; }
++  ++_measured.evaluations;
 +  try {
 +    _verdict = evaluate(placement);
 +  } catch (...) {
@@ -827,11 +1032,13 @@ index 00000000..cdf7566f
 +    counter.fetch_add(1, std::memory_order_relaxed);
 +  }
 +  log::log_noexcept([&] {
-+    SIRIUS_LOG_INFO("[early_probe] join {} {} verdict={} filter_plan={} started_consumers={} "
-+                    "pending_channels={} demand_gib={:.3f} headroom_gib={:.3f}",
++    SIRIUS_LOG_INFO("[early_probe] join {} {} verdict={} evaluations={} filter_plan={} "
++                    "started_consumers={} pending_channels={} demand_gib={:.3f} "
++                    "headroom_gib={:.3f}",
 +                    _wiring.join_id,
 +                    next == state::activated ? "activated" : "closed",
 +                    to_string(_verdict),
++                    _measured.evaluations,
 +                    _wiring.has_filter_plan,
 +                    _wiring.started.size(),
 +                    _measured.pending_channels,
@@ -897,10 +1104,10 @@ index 00000000..cdf7566f
 +}  // namespace sirius::op
 diff --git a/src/op/early_probe_activation.hpp b/src/op/early_probe_activation.hpp
 new file mode 100644
-index 00000000..6f2352bc
+index 00000000..c7d7bcf7
 --- /dev/null
 +++ b/src/op/early_probe_activation.hpp
-@@ -0,0 +1,330 @@
+@@ -0,0 +1,336 @@
 +/*
 + * Copyright 2026, Sirius Contributors.
 + *
@@ -1061,9 +1268,14 @@ index 00000000..6f2352bc
 +  return demand == demand_end;
 +}
 +
-+/// Copies of a build batch its GPU still has to hold once the batch has landed there, while the batch waits for its CONCAT: the concatenated output and the hash table with its working set.
++/**
++ * @brief Copies of a build batch its GPU still has to hold while the batch waits for its CONCAT: the concatenated output, and the hash table with its working set
++ */
 +inline constexpr std::size_t pending_build_copies = 2;
-+/// The same for a batch its CONCAT has already deposited: the hash table with its working set.
++
++/**
++ * @brief Copies of a build batch its GPU still has to hold once its CONCAT has deposited it: the hash table with its working set
++ */
 +inline constexpr std::size_t deposited_build_copies = 1;
 +
 +/**
@@ -1159,7 +1371,7 @@ index 00000000..6f2352bc
 +  /**
 +   * @brief Activates the join early if every condition holds now
 +   *
-+   * Evaluates the conditions afresh on every call while the join is armed; a false result changes nothing but the recorded verdict. Logs the `[early_probe]` line when it activates. A failure while reading the conditions is logged, closes the object, and is reported as not activated.
++   * Evaluates the conditions afresh on every call while the join is armed; a false result changes nothing but the recorded verdict and the evaluation count. Logs the `[early_probe]` line when it activates. A failure while reading the conditions is logged, closes the object, and is reported as not activated.
 +   *
 +   * @param placement The join's partition placement, or null when none is installed (charged as unpinned)
 +   * @return true exactly once: on the call that activates the join
@@ -1199,8 +1411,9 @@ index 00000000..6f2352bc
 + private:
 +  enum class state : std::uint8_t { ineligible, armed, activated, closed };
 +
-+  /// What the latest evaluation measured, for the log line.
++  /// What the evaluations measured, for the log line.
 +  struct measurement {
++    std::size_t evaluations        = 0;  ///< Calls of `claim` while armed
 +    std::size_t pending_channels   = 0;
 +    std::size_t max_demand_bytes   = 0;  ///< Largest Build-Progress Demand of any GPU
 +    std::size_t min_headroom_bytes = 0;  ///< Smallest `stop - used` of any GPU, 0 when above stop

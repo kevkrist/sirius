@@ -10,3 +10,7 @@
 - Subagent (design/docs/hygiene, by inspection): no P1. P2: host_or_workers singleton owned by manager default member init (threads on every manager); 3 stacked erasures (union_or_runner/concept/inline executor);
   test-only params in finish_impl + union_report overexposed; "unite knows nothing about filters" false (includes builder header); per-array union_shape unused generality; publication_route 4 values collapsed to bool, log wording;
   commit 5cc01079 adds unite with no test/caller; PR 3379 lines, commits 1-3 natural stack. P3: stale find_pair_without_pool_access + test title "bounded HOST staging"; @throw omits cucascade::cuda_error, nullopt on any bad_alloc; docs thread cap; affinity reset; std::thread vs jthread.
+- Timing r1 (abba) + r2 (baab) DONE, all rc=0, results identical: q6 377.8/377.7 (-0.0), q7 741.0/705.2 (-35.8), q10 909.7/879.8 (-29.9), q21 1428.0/1237.4 (-190.6); n=16/arm. `python3 runs/review_xfer/bin/table.py main xfer r1 r2`.
+- Host probe TSan: OK, 0 ThreadSanitizer warnings (run_tsan.log). ASan/plain pending. Review build rc=0 17:40 (after 2 probe compile fixes). R5/R6 fault sweeps queued (logs/r5.log, r6.log), then R1-R4 (sirius_unittest "[review_xfer]").
+- Debug pass (runs/review_xfer/dbg_xferA, q21 q7 q10, 3 iters, untimed): finish 1393.9 MiB 74.1-76.6 ms (54-56 ms/GiB, host OR 31-32 ms, wait 15-17 ms); 278.3 MiB 14.4-15.1 ms (53-56); 109.4 MiB 6.0-6.1 (57); 84.9 MiB 4.9-5.0 (59-60); 22.9 MiB pass-through 1.0 ms (44-46). 0 degraded.
+- Host probe ASan+UBSan (detect_leaks=1) and plain: OK.
