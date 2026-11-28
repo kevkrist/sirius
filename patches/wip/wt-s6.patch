@@ -124,7 +124,7 @@ index 306a3113..c627ffc4 100644
  
  `sirius_pipeline::update_pipeline_status()` owns the transition to `pipeline_finished`. A
 diff --git a/docs/super-sirius/task-creator.md b/docs/super-sirius/task-creator.md
-index fa2f5e75..20276d0c 100644
+index fa2f5e75..d9ec8b4a 100644
 --- a/docs/super-sirius/task-creator.md
 +++ b/docs/super-sirius/task-creator.md
 @@ -120,6 +120,34 @@ SCHEDULING/SCHEDULED: → WAITING_FOR_INPUT_DATA (probe source)
@@ -151,7 +151,7 @@ index fa2f5e75..20276d0c 100644
 +
 +**Started Consumers.** The Consumers (scans and filter operators) that naming the probe producer can start before any lower build-first hash join activates its own probe side. `started_consumers` walks from the probe producer through every operator's input ports; at a build-first hash join it follows only the build side, because that join's probe side starts later, by the join's own activation. Every other operator is followed through all its ports. This may list a Consumer that in fact starts later, which can only delay an activation; it never omits one. The rule replaces "all Relevant Producers are Terminal": a join that publishes into a scan below a lower join of its own probe subtree shares that Channel with the lower join, which cannot become Terminal before this join has started its probe side.
 +
-+**Requests that re-evaluate a waiting join.** `wire_early_probe_activation` (called by `sirius_engine::initialize_internal` once the ports exist) registers Closure Wakes (see [Pipeline Execution](pipeline-execution.md#closure-wake)) that request the join when (1) its own build PARTITION's pipeline finishes, and (2) the Construction Site pipeline of any other join that publishes into a Started Consumer's Channel finishes; a finalized Construction Site leaves its session Terminal (see [Dynamic Filters](dynamic-filters.md#publication-ownership-and-completion)). The join is also asked (3) by every ordinary request that walks through it and (4) as output consumer of each completed build CONCAT task. Memory has no notification: a join refused by Memory Admission is asked again by (3) and (4), and otherwise starts its probe side by Ordinary Probe Activation.
++**Requests that re-evaluate a waiting join.** `wire_early_probe_activation` (called by `sirius_engine` between creating the `planner::query` and starting it, when every operator knows its ports and pipeline) registers Closure Wakes (see [Pipeline Execution](pipeline-execution.md#closure-wake)) that request the join when (1) its own build PARTITION's pipeline finishes, and (2) the Construction Site pipeline of any other join that publishes into a Started Consumer's Channel finishes; a finalized Construction Site leaves its session Terminal (see [Dynamic Filters](dynamic-filters.md#publication-ownership-and-completion)). The join is also asked (3) by every ordinary request that walks through it and (4) as output consumer of each completed build CONCAT task. Memory has no notification: a join refused by Memory Admission is asked again by (3) and (4), and otherwise starts its probe side by Ordinary Probe Activation.
 +
 +**The build still progresses.** After the build PARTITION's pipeline has finished, the closure itself requests the build CONCAT (through the completing task's epilogue or `notify_downstream_pipelines`), and a `concat_all` CONCAT whose producer has finished creates all its tasks from one request. The one redirected hint therefore withholds nothing from the build.
 +
@@ -279,6 +279,798 @@ index cbfb8a59..05c353bf 100644
    bool is_source() const override { return true; }
    bool is_sink() const override { return true; }
    [[nodiscard]] MemoryBarrierType input_barrier_for(
+diff --git a/src/op/early_probe_activation.cpp b/src/op/early_probe_activation.cpp
+new file mode 100644
+index 00000000..431b1a7e
+--- /dev/null
++++ b/src/op/early_probe_activation.cpp
+@@ -0,0 +1,318 @@
++/*
++ * Copyright 2026, Sirius Contributors.
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *     http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++#include "op/early_probe_activation.hpp"
++
++#include "log/logging.hpp"
++#include "op/dynamic_filter/dynamic_filter_publisher.hpp"
++#include "op/dynamic_filter/dynamic_filter_stats.hpp"
++#include "op/dynamic_filter/sirius_dynamic_filter.hpp"
++#include "op/dynamic_filter/sirius_physical_build_filter.hpp"
++#include "op/partition_placement.hpp"
++#include "op/scan/dynamic_filter_merge.hpp"
++#include "op/scan/sirius_gpu_scan_operator.hpp"
++#include "op/scan/sirius_physical_dynamic_filter.hpp"
++#include "op/sirius_physical_hash_join.hpp"
++#include "op/sirius_physical_operator.hpp"
++#include "op/sirius_physical_partition.hpp"
++#include "pipeline/sirius_pipeline.hpp"
++
++#include <cucascade/data/data_batch.hpp>
++#include <cucascade/data/data_repository.hpp>
++#include <cucascade/memory/memory_space.hpp>
++
++#include <exception>
++#include <limits>
++#include <unordered_set>
++#include <utility>
++
++namespace sirius::op {
++namespace {
++
++/// Deeper than any plan Sirius produces; a plan beyond it is not activated early.
++constexpr std::size_t max_walk_depth = 256;
++
++constexpr double bytes_per_gib = 1024.0 * 1024.0 * 1024.0;
++
++/// The Channel @p op reads as a Consumer, or null when it reads none.
++[[nodiscard]] std::shared_ptr<sirius_dynamic_filter_set const> consumed_channel(
++  sirius_physical_operator const& op)
++{
++  std::shared_ptr<scan::dynamic_filter_consumer> consumer;
++  if (op.type == SiriusPhysicalOperatorType::GPU_SCAN) {
++    consumer = op.Cast<scan::sirius_gpu_scan_operator>().consumer();
++  } else if (op.type == SiriusPhysicalOperatorType::DYNAMIC_FILTER) {
++    consumer = op.Cast<scan::sirius_physical_dynamic_filter>().consumer();
++  }
++  return consumer ? consumer->channel() : nullptr;
++}
++
++/// The state of one `started_consumers` walk.
++struct consumer_walk {
++  std::vector<started_consumer> found;
++  std::unordered_set<sirius_dynamic_filter_set const*> channels;
++  std::unordered_set<sirius_physical_operator const*> visited;
++
++  void collect(sirius_physical_operator const& op,
++               std::shared_ptr<pipeline::sirius_pipeline const> const& pipeline)
++  {
++    auto channel = consumed_channel(op);
++    if (channel && channels.insert(channel.get()).second) {
++      found.push_back({std::move(channel), pipeline});
++    }
++  }
++
++  /// @return false when the plan is deeper than `max_walk_depth`
++  [[nodiscard]] bool visit(sirius_physical_operator const& head, std::size_t depth)
++  {
++    if (depth > max_walk_depth) { return false; }
++    if (!visited.insert(&head).second) { return true; }
++    auto const build_first_join = head.type == SiriusPhysicalOperatorType::HASH_JOIN &&
++                                  head.Cast<sirius_physical_hash_join>().build_first();
++    std::shared_ptr<pipeline::sirius_pipeline const> const pipeline = head.get_pipeline();
++    if (build_first_join || !pipeline) {
++      collect(head, pipeline);
++    } else {
++      // Everything in the pipeline runs as soon as its first operator has input.
++      for (auto const& member : pipeline->get_operators()) {
++        collect(member.get(), pipeline);
++      }
++    }
++    for (auto const& port : head.get_ports()) {
++      if (!port->src_pipeline) { continue; }
++      if (build_first_join && port.get() == head.try_get_port("default")) { continue; }
++      auto const producers = std::as_const(*port->src_pipeline).get_operators();
++      if (producers.empty()) { continue; }
++      if (!visit(producers.front().get(), depth + 1)) { return false; }
++    }
++    return true;
++  }
++};
++
++[[nodiscard]] double to_gib(std::size_t bytes) noexcept
++{
++  return static_cast<double>(bytes) / bytes_per_gib;
++}
++
++}  // namespace
++
++std::optional<std::vector<started_consumer>> started_consumers(
++  sirius_physical_operator const& probe_head)
++{
++  consumer_walk walk;
++  if (!walk.visit(probe_head, 0)) { return std::nullopt; }
++  return std::move(walk.found);
++}
++
++void early_probe_activation::bind(wiring value) noexcept
++{
++  _wiring  = std::move(value);
++  _state   = state::armed;
++  _verdict = activation_verdict::build_layout_pending;
++}
++
++bool early_probe_activation::claim(partition_placement const* placement) noexcept
++{
++  if (_state != state::armed) { return false; }
++  ++_measured.evaluations;
++  try {
++    _verdict = evaluate(placement);
++  } catch (...) {
++    log::log_noexcept([&] {
++      try {
++        throw;
++      } catch (std::exception const& error) {
++        SIRIUS_LOG_ERROR("[early_probe] join {}: evaluation failed, not activated early: {}",
++                         _wiring.join_id,
++                         error.what());
++      } catch (...) {
++        SIRIUS_LOG_ERROR("[early_probe] join {}: evaluation failed, not activated early",
++                         _wiring.join_id);
++      }
++    });
++    leave_armed(state::closed);
++    return false;
++  }
++  if (_verdict != activation_verdict::open) { return false; }
++  leave_armed(state::activated);
++  return true;
++}
++
++void early_probe_activation::close() noexcept
++{
++  if (_state == state::armed) { leave_armed(state::closed); }
++}
++
++activation_verdict early_probe_activation::evaluate(partition_placement const* placement)
++{
++  activation_inputs inputs{
++    .eligible              = true,
++    .build_layout_complete = _wiring.build_layout->is_pipeline_finished(),
++    .session_terminal      = _wiring.session->terminal(),
++    .pending_channels      = static_cast<std::size_t>(std::ranges::count_if(
++      _wiring.started,
++      [](started_consumer const& consumer) {
++        return !consumer.channel->terminal() &&
++               !(consumer.pipeline && consumer.pipeline->is_pipeline_finished());
++      })),
++    .memory_admitted       = true};
++  _measured.pending_channels = inputs.pending_channels;
++  // Memory Admission reads repositories, so it runs only once everything else holds.
++  if (decide_activation(inputs) == activation_verdict::open) {
++    inputs.memory_admitted = memory_admitted(placement);
++  }
++  return decide_activation(inputs);
++}
++
++bool early_probe_activation::memory_admitted(partition_placement const* placement)
++{
++  auto const gpu_count = _wiring.spaces.size();
++  std::vector<int> gpu_ids(gpu_count);
++  std::vector<gpu_headroom> headroom(gpu_count);
++  std::vector<std::size_t> demand(gpu_count, 0);
++  for (std::size_t index = 0; index < gpu_count; ++index) {
++    auto const& gpu = _wiring.spaces[index];
++    // Usage is measured from the capacity, as the space's own spill thresholds are.
++    auto const available = gpu.space->get_available_memory();
++    gpu_ids[index]       = gpu.space->get_device_id();
++    headroom[index]      = {
++           .used_bytes           = available >= gpu.capacity_bytes ? 0 : gpu.capacity_bytes - available,
++           .stop_threshold_bytes = gpu.stop_threshold_bytes};
++  }
++
++  // False when a batch is locked by a writer, so its size and residency cannot be read now.
++  auto const charge = [&](cucascade::shared_data_repository const& repository, std::size_t copies) {
++    for (std::size_t partition = 0; partition < repository.num_partitions(); ++partition) {
++      auto const placed_on = placement != nullptr && partition < placement->num_partitions()
++                               ? placement->device_for(partition)
++                               : std::nullopt;
++      for (auto const batch_id : repository.get_batch_ids(partition)) {
++        auto const batch = repository.get_data_batch_by_id(batch_id, partition);
++        if (!batch) { continue; }  // Claimed since the IDs were listed.
++        auto const reader = batch->try_to_read_only();
++        if (!reader) { return false; }
++        auto const* data = reader->get_data();
++        if (data == nullptr) { continue; }
++        auto const* space = reader->get_memory_space();
++        auto const resident_on =
++          space != nullptr && space->get_tier() == cucascade::memory::Tier::GPU
++            ? std::optional<int>{space->get_device_id()}
++            : std::nullopt;
++        charge_build_batch(demand,
++                           gpu_ids,
++                           placed_on,
++                           resident_on,
++                           data->get_uncompressed_data_size_in_bytes(),
++                           copies);
++      }
++    }
++    return true;
++  };
++  auto const readable = charge(*_wiring.pending_build, pending_build_copies) &&
++                        charge(*_wiring.deposited_build, deposited_build_copies);
++
++  _measured.max_demand_bytes   = gpu_count == 0 ? 0 : std::ranges::max(demand);
++  _measured.min_headroom_bytes = std::numeric_limits<std::size_t>::max();
++  for (auto const& gpu : headroom) {
++    _measured.min_headroom_bytes = std::min(
++      _measured.min_headroom_bytes,
++      gpu.used_bytes >= gpu.stop_threshold_bytes ? 0 : gpu.stop_threshold_bytes - gpu.used_bytes);
++  }
++  if (gpu_count == 0) { _measured.min_headroom_bytes = 0; }
++  // Without a GPU to measure, Memory Admission cannot be shown.
++  return readable && gpu_count != 0 && admits_build_progress(headroom, demand);
++}
++
++void early_probe_activation::leave_armed(state next) noexcept
++{
++  _state = next;
++  if (_wiring.stats != nullptr) {
++    auto& counter = next == state::activated ? _wiring.stats->early_probe_activations
++                                             : _wiring.stats->early_probe_activations_closed;
++    counter.fetch_add(1, std::memory_order_relaxed);
++  }
++  log::log_noexcept([&] {
++    SIRIUS_LOG_INFO(
++      "[early_probe] join {} {} verdict={} evaluations={} filter_plan={} "
++      "started_consumers={} pending_channels={} demand_gib={:.3f} "
++      "headroom_gib={:.3f}",
++      _wiring.join_id,
++      next == state::activated ? "activated" : "closed",
++      to_string(_verdict),
++      _measured.evaluations,
++      _wiring.has_filter_plan,
++      _wiring.started.size(),
++      _measured.pending_channels,
++      to_gib(_measured.max_demand_bytes),
++      to_gib(_measured.min_headroom_bytes));
++  });
++}
++
++void wire_early_probe_activation(
++  std::span<std::shared_ptr<pipeline::sirius_pipeline> const> pipelines,
++  std::span<early_probe_activation::admission_space const> spaces,
++  dynamic_filter_stats* stats)
++{
++  // A Construction Site: finalizing `site` leaves `session` Terminal.
++  struct construction_site {
++    dynamic_filter_publication_session const* session;
++    sirius_physical_operator* site;
++  };
++  std::vector<sirius_physical_hash_join*> joins;
++  std::vector<construction_site> sites;
++  std::unordered_set<sirius_physical_operator const*> seen;
++  for (auto const& pipeline : pipelines) {
++    if (!pipeline) { continue; }
++    for (auto const& member : pipeline->get_operators()) {
++      auto& op = member.get();
++      if (!seen.insert(&op).second) { continue; }
++      if (op.type == SiriusPhysicalOperatorType::HASH_JOIN) {
++        auto& join = op.Cast<sirius_physical_hash_join>();
++        joins.push_back(&join);
++        if (auto* build = join.build_partition()) {
++          sites.push_back({&join.dynamic_filter_session(), build});
++        }
++      } else if (op.type == SiriusPhysicalOperatorType::BUILD_FILTER) {
++        auto& stage = op.Cast<sirius_physical_build_filter>();
++        sites.push_back({&stage.session(), &stage});
++      }
++    }
++  }
++
++  for (auto* join : joins) {
++    if (!join->bind_early_probe(spaces, stats)) { continue; }
++    join->build_partition()->request_on_pipeline_close(*join);
++    // A Started Consumer's Channel becomes Terminal when its last Producer does, which is no
++    // later than the pipeline of that Producer's Construction Site finishing.
++    auto const started = join->early_probe_state().started();
++    for (auto* producer : joins) {
++      if (producer == join) { continue; }
++      auto const& session = producer->dynamic_filter_session();
++      auto const publishes_to_started =
++        std::ranges::any_of(session.plan().probe_targets(), [&](auto const& target) {
++          return std::ranges::any_of(started, [&](started_consumer const& consumer) {
++            return consumer.channel.get() == target.filter_set.get();
++          });
++        });
++      if (!publishes_to_started) { continue; }
++      for (auto const& site : sites) {
++        if (site.session == &session) { site.site->request_on_pipeline_close(*join); }
++      }
++    }
++  }
++}
++
++}  // namespace sirius::op
+diff --git a/src/op/early_probe_activation.hpp b/src/op/early_probe_activation.hpp
+new file mode 100644
+index 00000000..171128a7
+--- /dev/null
++++ b/src/op/early_probe_activation.hpp
+@@ -0,0 +1,390 @@
++/*
++ * Copyright 2026, Sirius Contributors.
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *     http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++/**
++ * @file early_probe_activation.hpp
++ * @brief Early Probe Activation of a build-first hash join: the decision, its inputs, and the latch
++ *
++ * A BUILD_PROBE `sirius_physical_hash_join` normally names its probe producer only once its build
++ * data is deposited (Ordinary Probe Activation). Early Probe Activation names the probe producer
++ * once, earlier: after Build Layout Completion, when the join's own Publication Session is
++ * Terminal, the Channel of every Started Consumer is Terminal, and Memory Admission holds. Probe
++ * batches then wait in the ordinary repositories; hash probing still waits for each partition's
++ * built hash table.
++ *
++ * How the pieces interact:
++ * - `wire_early_probe_activation` runs once per query, after the plan's ports and pipelines exist.
++ * For every eligible join it calls `sirius_physical_hash_join::bind_early_probe`, which fills an
++ * `early_probe_activation::wiring`, and it registers the Closure Wakes
++ * (`sirius_physical_operator::request_on_pipeline_close`) that make `task_creator` ask the join
++ * again when a pipeline it waits for has finished.
++ * - `sirius_physical_hash_join::get_next_task_hint` calls `early_probe_activation::claim` whenever
++ * it would wait for its build, and `early_probe_activation::close` whenever Ordinary Probe
++ * Activation has taken over. Both run under the join's `op_state_mutex`, so the class itself takes
++ * no lock.
++ * - `claim` reads only lock-free state (`sirius_pipeline::is_pipeline_finished`,
++ * `dynamic_filter_publication_session::terminal`, `sirius_dynamic_filter_set::terminal`) and
++ * repository sizes, and decides through the pure functions `decide_activation` and
++ * `admits_build_progress`.
++ *
++ * A join that is never activated early behaves exactly as without this file.
++ */
++
++#pragma once
++
++#include "memory/size_arithmetic.hpp"
++#include "op/early_probe_mode.hpp"
++
++#include <cucascade/data/data_repository.hpp>
++
++#include <algorithm>
++#include <concepts>
++#include <cstddef>
++#include <cstdint>
++#include <iterator>
++#include <memory>
++#include <optional>
++#include <ranges>
++#include <span>
++#include <string_view>
++#include <vector>
++
++namespace cucascade::memory {
++class memory_space;
++}  // namespace cucascade::memory
++
++namespace sirius::pipeline {
++class sirius_pipeline;
++}  // namespace sirius::pipeline
++
++namespace sirius::op {
++
++class dynamic_filter_publication_session;
++class partition_placement;
++class sirius_dynamic_filter_set;
++class sirius_physical_operator;
++struct dynamic_filter_stats;
++
++/**
++ * @brief Why a join was, or was not yet, activated early
++ */
++enum class activation_verdict : std::uint8_t {
++  open,                  ///< Every condition holds
++  ineligible,            ///< The join can never be activated early
++  build_layout_pending,  ///< The build PARTITION pipeline has not finished
++  session_pending,       ///< The join's own Publication Session is not Terminal
++  channels_pending,      ///< A Started Consumer's Channel is not Terminal
++  memory_refused         ///< Memory Admission could not be shown
++};
++
++/**
++ * @brief The spelling of @p verdict in the `[early_probe]` log line
++ */
++[[nodiscard]] constexpr std::string_view to_string(activation_verdict verdict) noexcept
++{
++  switch (verdict) {
++    case activation_verdict::open: return "open";
++    case activation_verdict::ineligible: return "ineligible";
++    case activation_verdict::build_layout_pending: return "build_layout_pending";
++    case activation_verdict::session_pending: return "session_pending";
++    case activation_verdict::channels_pending: return "channels_pending";
++    case activation_verdict::memory_refused: return "memory_refused";
++  }
++  return "invalid";
++}
++
++/**
++ * @brief The facts `decide_activation` judges
++ */
++struct activation_inputs {
++  /** @brief Decided when the join is bound */
++  bool eligible = false;
++  /** @brief The build PARTITION pipeline has finished */
++  bool build_layout_complete = false;
++  /** @brief The join's own Publication Session is Terminal */
++  bool session_terminal = false;
++  /** @brief Started Consumers whose Channel is not Terminal and whose pipeline has not finished */
++  std::size_t pending_channels = 0;
++  /** @brief `admits_build_progress` holds for the join's remaining build */
++  bool memory_admitted = false;
++};
++
++/**
++ * @brief Decides Early Probe Activation from @p inputs
++ *
++ * @return `open` when every condition holds; otherwise the first failing condition in the order
++ * eligibility, Build Layout Completion, own session, Channels, Memory Admission
++ */
++[[nodiscard]] constexpr activation_verdict decide_activation(
++  activation_inputs const& inputs) noexcept
++{
++  if (!inputs.eligible) { return activation_verdict::ineligible; }
++  if (!inputs.build_layout_complete) { return activation_verdict::build_layout_pending; }
++  if (!inputs.session_terminal) { return activation_verdict::session_pending; }
++  if (inputs.pending_channels != 0) { return activation_verdict::channels_pending; }
++  if (!inputs.memory_admitted) { return activation_verdict::memory_refused; }
++  return activation_verdict::open;
++}
++
++/**
++ * @brief One GPU's memory as the Memory Admission of Early Probe Activation reads it
++ */
++struct gpu_headroom {
++  std::size_t used_bytes           = 0;  ///< Live reservations plus resident data
++  std::size_t stop_threshold_bytes = 0;  ///< Usage at which spilling stops (lower hysteresis edge)
++};
++
++/**
++ * @brief Whether every GPU stays at or below its spill-stop threshold after the build has finished
++ *
++ * This is the Memory Admission of Early Probe Activation. Setting the Build-Progress Demand aside
++ * first leaves the whole band between the spill-stop and spill-start thresholds free for early
++ * probe output before ordinary backpressure begins.
++ *
++ * @param headroom One `gpu_headroom` per GPU of the query
++ * @param demand_bytes The Build-Progress Demand of each GPU, in the order of @p headroom
++ * @return true iff `used + demand <= stop` on every GPU and no demand is left without a GPU
++ */
++template <std::ranges::input_range Headroom, std::ranges::input_range Demand>
++  requires std::convertible_to<std::ranges::range_reference_t<Headroom>, gpu_headroom const&> &&
++           std::convertible_to<std::ranges::range_reference_t<Demand>, std::size_t>
++[[nodiscard]] constexpr bool admits_build_progress(Headroom&& headroom,
++                                                   Demand&& demand_bytes) noexcept
++{
++  auto demand           = std::ranges::begin(demand_bytes);
++  auto const demand_end = std::ranges::end(demand_bytes);
++  for (gpu_headroom const& gpu : headroom) {
++    std::size_t needed = 0;
++    if (demand != demand_end) {
++      needed = *demand;
++      ++demand;
++    }
++    if (gpu.used_bytes > gpu.stop_threshold_bytes ||
++        needed > gpu.stop_threshold_bytes - gpu.used_bytes) {
++      return false;
++    }
++  }
++  return demand == demand_end;
++}
++
++/**
++ * @brief Copies of a build batch its GPU still has to hold while the batch waits for its CONCAT:
++ * the concatenated output, and the hash table with its working set
++ */
++inline constexpr std::size_t pending_build_copies = 2;
++
++/**
++ * @brief Copies of a build batch its GPU still has to hold once its CONCAT has deposited it: the
++ * hash table with its working set
++ */
++inline constexpr std::size_t deposited_build_copies = 1;
++
++/**
++ * @brief Adds one build batch's share of the Build-Progress Demand
++ *
++ * The batch is charged to the GPU its partition is placed on: its bytes once more if it is not
++ * resident there yet, plus @p copies times its bytes. A batch of an unpinned partition, or of a
++ * partition placed on a GPU outside @p gpu_ids, may be built anywhere and is charged to every GPU.
++ *
++ * @param[in,out] demand_bytes Demand per GPU, in the order of @p gpu_ids; sums saturate
++ * @param gpu_ids The device IDs of the query's GPUs
++ * @param placed_on The GPU the batch's partition is placed on, or nullopt when unpinned
++ * @param resident_on The GPU the batch currently resides on, or nullopt when on no GPU
++ * @param batch_bytes The batch's uncompressed size
++ * @param copies `pending_build_copies` or `deposited_build_copies`
++ */
++constexpr void charge_build_batch(std::span<std::size_t> demand_bytes,
++                                  std::span<int const> gpu_ids,
++                                  std::optional<int> placed_on,
++                                  std::optional<int> resident_on,
++                                  std::size_t batch_bytes,
++                                  std::size_t copies) noexcept
++{
++  auto const pinned = placed_on && std::ranges::find(gpu_ids, *placed_on) != gpu_ids.end();
++  auto const count  = std::min(demand_bytes.size(), gpu_ids.size());
++  for (std::size_t index = 0; index < count; ++index) {
++    if (pinned && *placed_on != gpu_ids[index]) { continue; }
++    auto const landing = resident_on == gpu_ids[index] ? std::size_t{0} : batch_bytes;
++    auto const needed =
++      memory::saturating_add(landing, memory::saturating_mul(copies, batch_bytes));
++    demand_bytes[index] = memory::saturating_add(demand_bytes[index], needed);
++  }
++}
++
++/**
++ * @brief A Consumer that naming a join's probe producer can start before any lower build-first hash
++ * join activates its own probe side
++ */
++struct started_consumer {
++  /** @brief The Channel the Consumer reads */
++  std::shared_ptr<sirius_dynamic_filter_set const> channel;
++  /** @brief The pipeline the Consumer runs in; once it has finished, the Channel no longer matters
++   */
++  std::shared_ptr<pipeline::sirius_pipeline const> pipeline;
++};
++
++/**
++ * @brief The Started Consumers below @p probe_head
++ *
++ * Walks from @p probe_head through each operator's input ports to the first operator of the port's
++ * source pipeline. Every pipeline reached contributes the Consumers of its scan and of its filter
++ * operators. A build-first hash join contributes only what lies behind its other ports: its probe
++ * side starts later, by the join's own activation, and so do the operators that follow it in its
++ * pipeline. Every other operator is followed through all its ports, which may list a Consumer that
++ * starts later; that can only delay an activation, never start a scan before its filters.
++ *
++ * @param probe_head The first operator of the pipeline that feeds a join's probe port
++ * @return One entry per distinct Channel, or nullopt when the plan is deeper than the walk supports
++ */
++[[nodiscard]] std::optional<std::vector<started_consumer>> started_consumers(
++  sirius_physical_operator const& probe_head);
++
++/**
++ * @brief The one-time Early Probe Activation of one hash join
++ *
++ * Owned by its `sirius_physical_hash_join`. `bind` runs before execution; every other member runs
++ * under the join's `op_state_mutex`. An unbound object never activates.
++ */
++class early_probe_activation final {
++ public:
++  /**
++   * @brief One GPU of the query, as Memory Admission reads it
++   */
++  struct admission_space {
++    cucascade::memory::memory_space const* space = nullptr;  ///< The GPU's memory space
++    std::size_t capacity_bytes                   = 0;        ///< The space's configured capacity
++    std::size_t stop_threshold_bytes             = 0;  ///< The space's configured spill-stop usage
++  };
++
++  /**
++   * @brief Everything `claim` reads; fixed once bound
++   */
++  struct wiring {
++    /** @brief The join's operator ID, for the log line */
++    std::size_t join_id = 0;
++    /** @brief Whether the join's Publication Plan is enabled */
++    bool has_filter_plan = false;
++    /** @brief The build PARTITION's pipeline, which finishes at Build Layout Completion */
++    std::shared_ptr<pipeline::sirius_pipeline const> build_layout;
++    /** @brief The join's own Publication Session */
++    dynamic_filter_publication_session const* session = nullptr;
++    /** @brief The build CONCAT's input: batches still to be concatenated */
++    cucascade::shared_data_repository const* pending_build = nullptr;
++    /** @brief The join's build port: concatenated batches whose hash table is not built yet */
++    cucascade::shared_data_repository const* deposited_build = nullptr;
++    /** @brief The join's Started Consumers */
++    std::vector<started_consumer> started;
++    /** @brief The query's GPUs */
++    std::vector<admission_space> spaces;
++    /** @brief Receives the two early-probe counters; may be null */
++    dynamic_filter_stats* stats = nullptr;
++  };
++
++  /**
++   * @brief Arms the join for one Early Probe Activation
++   *
++   * Call once, before execution.
++   */
++  void bind(wiring value) noexcept;
++
++  /**
++   * @brief Activates the join early if every condition holds now
++   *
++   * Evaluates the conditions afresh on every call while the join is armed; a false result changes
++   * nothing but the recorded verdict and the evaluation count. Logs the `[early_probe]` line when
++   * it activates. A failure while reading the conditions is logged, closes the object, and is
++   * reported as not activated.
++   *
++   * @param placement The join's partition placement, or null when none is installed (charged as
++   * unpinned)
++   * @return true exactly once: on the call that activates the join
++   */
++  [[nodiscard]] bool claim(partition_placement const* placement) noexcept;
++
++  /**
++   * @brief Ends the armed state without activating: Ordinary Probe Activation took over, or the
++   * join finalized
++   *
++   * Logs the `[early_probe]` line if the join was still armed; otherwise a no-op.
++   */
++  void close() noexcept;
++
++  /**
++   * @brief The verdict of the latest `claim`, or `build_layout_pending` before the first, or
++   * `ineligible` when unbound
++   */
++  [[nodiscard]] activation_verdict last_verdict() const noexcept { return _verdict; }
++
++  /**
++   * @brief The join's Started Consumers; empty when unbound
++   */
++  [[nodiscard]] std::span<started_consumer const> started() const noexcept
++  {
++    return _wiring.started;
++  }
++
++  /**
++   * @brief Whether a later `claim` can still activate the join
++   */
++  [[nodiscard]] bool armed() const noexcept { return _state == state::armed; }
++
++  /**
++   * @brief Whether `claim` has activated the join
++   */
++  [[nodiscard]] bool activated() const noexcept { return _state == state::activated; }
++
++ private:
++  enum class state : std::uint8_t { ineligible, armed, activated, closed };
++
++  /// What the evaluations measured, for the log line.
++  struct measurement {
++    std::size_t evaluations        = 0;  ///< Calls of `claim` while armed
++    std::size_t pending_channels   = 0;  ///< As in `activation_inputs`
++    std::size_t max_demand_bytes   = 0;  ///< Largest Build-Progress Demand of any GPU
++    std::size_t min_headroom_bytes = 0;  ///< Smallest `stop - used` of any GPU, 0 when above stop
++  };
++
++  [[nodiscard]] activation_verdict evaluate(partition_placement const* placement);
++  [[nodiscard]] bool memory_admitted(partition_placement const* placement);
++  void leave_armed(state next) noexcept;
++
++  wiring _wiring;
++  measurement _measured;
++  state _state                = state::ineligible;
++  activation_verdict _verdict = activation_verdict::ineligible;
++};
++
++/**
++ * @brief Binds Early Probe Activation for every eligible hash join of a converted plan
++ *
++ * Call once per query, after `materialize_repository_wiring` has created the ports and
++ * `planner::query` has told every operator its pipeline, and before the query starts. For each
++ * `sirius_physical_hash_join` that `sirius_physical_hash_join::bind_early_probe` accepts, registers
++ * two kinds of Closure Wake targeting the join: on its own build PARTITION, and on the Construction
++ * Site of every other join that publishes into the Channel of one of its Started Consumers. A
++ * Construction Site's pipeline finishes no earlier than its session becomes Terminal, so these
++ * wakes are the notifications of "Build Layout Completion" and "last Producer Terminal".
++ *
++ * @param pipelines The query's scheduled pipelines
++ * @param spaces The query's GPUs, as Memory Admission reads them
++ * @param stats Receives the early-probe counters; may be null
++ */
++void wire_early_probe_activation(
++  std::span<std::shared_ptr<pipeline::sirius_pipeline> const> pipelines,
++  std::span<early_probe_activation::admission_space const> spaces,
++  dynamic_filter_stats* stats);
++
++}  // namespace sirius::op
+diff --git a/src/op/early_probe_mode.hpp b/src/op/early_probe_mode.hpp
+new file mode 100644
+index 00000000..d7fb3d70
+--- /dev/null
++++ b/src/op/early_probe_mode.hpp
+@@ -0,0 +1,66 @@
++/*
++ * Copyright 2026, Sirius Contributors.
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *     http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++#pragma once
++
++#include <array>
++#include <cstdint>
++#include <optional>
++#include <string_view>
++
++namespace sirius::op {
++
++/**
++ * @brief Which hash joins may use Early Probe Activation (see `early_probe_activation.hpp`)
++ *
++ * An internal ablation control: `operator_params::early_probe` carries it into planning, and only
++ * the test-only setting `sirius_test_early_probe_activation` can change it.
++ */
++enum class early_probe_mode : std::uint8_t {
++  off,           ///< No join; every join uses Ordinary Probe Activation only
++  filter_joins,  ///< Joins whose Publication Plan is enabled
++  all_joins      ///< Every eligible join, with or without a Publication Plan
++};
++
++/**
++ * @brief The spelling of @p mode in the test-only setting and in logs
++ */
++[[nodiscard]] constexpr std::string_view to_string(early_probe_mode mode) noexcept
++{
++  switch (mode) {
++    case early_probe_mode::off: return "off";
++    case early_probe_mode::filter_joins: return "filter_joins";
++    case early_probe_mode::all_joins: return "all_joins";
++  }
++  return "invalid";
++}
++
++/**
++ * @brief Parses a spelling produced by `to_string(early_probe_mode)`
++ *
++ * @return The mode, or nullopt when @p text names none
++ */
++[[nodiscard]] constexpr std::optional<early_probe_mode> parse_early_probe_mode(
++  std::string_view text) noexcept
++{
++  for (auto const mode : std::array{
++         early_probe_mode::off, early_probe_mode::filter_joins, early_probe_mode::all_joins}) {
++    if (text == to_string(mode)) { return mode; }
++  }
++  return std::nullopt;
++}
++
++}  // namespace sirius::op
 diff --git a/src/op/partition/consumer_partition_policy.cpp b/src/op/partition/consumer_partition_policy.cpp
 index 38a466d1..d31b01a2 100644
 --- a/src/op/partition/consumer_partition_policy.cpp
@@ -292,7 +1084,7 @@ index 38a466d1..d31b01a2 100644
      {&build, &probe},
      probe_drives ? 1 : 0,
 diff --git a/src/op/sirius_physical_hash_join.cpp b/src/op/sirius_physical_hash_join.cpp
-index 617e11c9..0ef82f67 100644
+index 617e11c9..fc1b2f0e 100644
 --- a/src/op/sirius_physical_hash_join.cpp
 +++ b/src/op/sirius_physical_hash_join.cpp
 @@ -44,7 +44,9 @@
@@ -305,7 +1097,7 @@ index 617e11c9..0ef82f67 100644
  #include "pipeline/sirius_meta_pipeline.hpp"
  #include "pipeline/sirius_pipeline.hpp"
  #include "planner/sirius_plan_projection_utils.hpp"
-@@ -1018,6 +1020,45 @@ bool sirius_physical_hash_join::publishes_dynamic_filters() const
+@@ -1018,6 +1020,60 @@ bool sirius_physical_hash_join::publishes_dynamic_filters() const
    return _dynamic_filter_session.plan().enabled();
  }
  
@@ -313,45 +1105,60 @@ index 617e11c9..0ef82f67 100644
 +  std::span<early_probe_activation::admission_space const> spaces, dynamic_filter_stats* stats)
 +{
 +  auto const has_filter_plan = _dynamic_filter_session.plan().enabled();
-+  if (early_probe == early_probe_mode::off ||
-+      (early_probe == early_probe_mode::filter_joins && !has_filter_plan)) {
-+    return false;
++  auto const* build_port     = try_get_port("build");
++  auto const* probe_port     = try_get_port("default");
++  auto const* pending_port =
++    _build_concat != nullptr ? _build_concat->try_get_port("default") : nullptr;
++  auto build_layout = _build_partition != nullptr ? _build_partition->get_pipeline() : nullptr;
++  auto const wired  = build_port != nullptr && build_port->repo != nullptr &&
++                     probe_port != nullptr && probe_port->src_pipeline && pending_port != nullptr &&
++                     pending_port->repo != nullptr && build_layout;
++
++  // The first reason that applies, or null when the join is eligible.
++  char const* reason = nullptr;
++  if (early_probe == early_probe_mode::off) {
++    reason = "mode off";
++  } else if (early_probe == early_probe_mode::filter_joins && !has_filter_plan) {
++    reason = "no Publication Plan";
++  } else if (join_type == duckdb::JoinType::MARK || is_right_family()) {
++    reason = "join type";
++  } else if (!_build_first || _build_concat == nullptr) {
++    reason = "not build-first";
++  } else if (!wired) {
++    reason = "inputs not wired";
 +  }
-+  if (!_build_first || _build_partition == nullptr || _build_concat == nullptr ||
-+      join_type == duckdb::JoinType::MARK || is_right_family()) {
-+    return false;
-+  }
-+  auto const* build_port   = try_get_port("build");
-+  auto const* probe_port   = try_get_port("default");
-+  auto const* pending_port = _build_concat->try_get_port("default");
-+  auto build_layout        = _build_partition->get_pipeline();
-+  if (build_port == nullptr || build_port->repo == nullptr || probe_port == nullptr ||
-+      !probe_port->src_pipeline || pending_port == nullptr || pending_port->repo == nullptr ||
-+      !build_layout) {
-+    return false;
-+  }
-+  auto const probe_producers = std::as_const(*probe_port->src_pipeline).get_operators();
-+  if (probe_producers.empty()) { return false; }
 +  // A plan too deep to walk keeps Ordinary Probe Activation.
-+  auto started = started_consumers(probe_producers.front().get());
-+  if (!started) { return false; }
-+  _early_probe_activation.bind(
-+    {.join_id         = has_operator_id() ? get_operator_id() : invalid_operator_id,
-+     .has_filter_plan = has_filter_plan,
-+     .build_layout    = std::move(build_layout),
-+     .session         = &_dynamic_filter_session,
-+     .pending_build   = pending_port->repo,
-+     .deposited_build = build_port->repo,
-+     .started         = std::move(*started),
-+     .spaces          = {spaces.begin(), spaces.end()},
-+     .stats           = stats});
++  std::optional<std::vector<started_consumer>> started;
++  if (reason == nullptr) {
++    auto const probe_producers = std::as_const(*probe_port->src_pipeline).get_operators();
++    if (!probe_producers.empty()) { started = started_consumers(probe_producers.front().get()); }
++    if (!started) { reason = "probe side not walkable"; }
++  }
++  auto const join_id = has_operator_id() ? get_operator_id() : invalid_operator_id;
++  if (reason != nullptr) {
++    SIRIUS_LOG_DEBUG("[early_probe] join {} not armed: {}", join_id, reason);
++    return false;
++  }
++  SIRIUS_LOG_DEBUG("[early_probe] join {} armed: filter_plan={} started_consumers={}",
++                   join_id,
++                   has_filter_plan,
++                   started->size());
++  _early_probe_activation.bind({.join_id         = join_id,
++                                .has_filter_plan = has_filter_plan,
++                                .build_layout    = std::move(build_layout),
++                                .session         = &_dynamic_filter_session,
++                                .pending_build   = pending_port->repo,
++                                .deposited_build = build_port->repo,
++                                .started         = std::move(*started),
++                                .spaces          = {spaces.begin(), spaces.end()},
++                                .stats           = stats});
 +  return true;
 +}
 +
  std::vector<build_probe_slot_view> sirius_physical_hash_join::snapshot_build_probe_slots()
  {
    auto* build_port = get_port("build");
-@@ -1138,6 +1179,7 @@ std::optional<task_creation_hint> sirius_physical_hash_join::get_next_task_hint(
+@@ -1138,6 +1194,7 @@ std::optional<task_creation_hint> sirius_physical_hash_join::get_next_task_hint(
          : select_build_probe_action(snapshot_build_probe_slots(), probe_finished);
      switch (decision.action) {
        case build_probe_action::schedule_build:
@@ -359,7 +1166,7 @@ index 617e11c9..0ef82f67 100644
          // Claim this partition's slot so exactly one build task is issued for it. The paired
          // get_next_task_input_data_for_build_probe scans for the SCHEDULING slot and advances it.
          _partition_build_states[decision.partition.value()].build_state.store(
-@@ -1145,12 +1187,21 @@ std::optional<task_creation_hint> sirius_physical_hash_join::get_next_task_hint(
+@@ -1145,12 +1202,21 @@ std::optional<task_creation_hint> sirius_physical_hash_join::get_next_task_hint(
          return task_creation_hint{TaskCreationHint::READY, this};
        case build_probe_action::schedule_probe:
        case build_probe_action::schedule_emit:
@@ -381,7 +1188,7 @@ index 617e11c9..0ef82f67 100644
          auto* producer = &probe_port->src_pipeline->get_operators()[0].get();
          return task_creation_hint{TaskCreationHint::WAITING_FOR_INPUT_DATA, producer};
        }
-@@ -2780,6 +2831,7 @@ void sirius_physical_hash_join::on_finalize_operator()
+@@ -2780,6 +2846,7 @@ void sirius_physical_hash_join::on_finalize_operator()
  {
    _dynamic_filter_session.finalize_input();
    std::scoped_lock lg(op_state_mutex);
@@ -643,7 +1450,7 @@ index 88753f83..fdcd0385 100644
    std::size_t register_new_batch_index();
  
 diff --git a/src/planner/sirius_plan_comparison_join.cpp b/src/planner/sirius_plan_comparison_join.cpp
-index 8ccb46b3..03d78061 100644
+index 8ccb46b3..23d475d4 100644
 --- a/src/planner/sirius_plan_comparison_join.cpp
 +++ b/src/planner/sirius_plan_comparison_join.cpp
 @@ -99,6 +99,7 @@ duckdb::unique_ptr<sirius::op::sirius_physical_hash_join> make_hash_join(
@@ -654,8 +1461,41 @@ index 8ccb46b3..03d78061 100644
    return join;
  }
  
+@@ -730,7 +731,7 @@ sirius_physical_plan_generator::plan_comparison_join(duckdb::LogicalComparisonJo
+     // Prefer scan binding; each key uses one route.
+     std::vector<sirius::op::dynamic_filter_publish_plan::probe_target> targets;
+     std::size_t scan_target_count = 0;
+-    bool const discovery_runs = build_evidence && !gpu_spaces.empty() && !host_spaces.empty();
++    bool const discovery_runs     = build_evidence && !gpu_spaces.empty() && !host_spaces.empty();
+     if (discovery_runs) {
+       bool const scan_bind_armed = probe_filter_join_type_admissible(op.join_type);
+       std::unordered_map<sirius::op::sirius_physical_operator const*, std::size_t> target_by_scan;
+@@ -897,17 +898,17 @@ sirius_physical_plan_generator::plan_comparison_join(duckdb::LogicalComparisonJo
+        .decode_membership_cap =
+          op_params.enable_fused_scan_filter ? op_params.fused_scan.max_membership_sources : 0}};
+ 
+-    auto join = make_hash_join(op,
++    auto join                   = make_hash_join(op,
+                                std::move(left),
+                                std::move(right),
+                                std::move(conditions),
+                                op.join_type,
+                                op_params,
+-                               {.left_projection_map       = std::move(left_projection_map),
+-                                .right_projection_map      = std::move(right_projection_map),
+-                                .delim_types               = sirius::from_duckdb_vec(op.mark_types),
+-                                .dynamic_filter_plan       = std::move(filter_plan),
+-                                .dynamic_filter_stats_sink = stats});
++                                                 {.left_projection_map       = std::move(left_projection_map),
++                                                  .right_projection_map      = std::move(right_projection_map),
++                                                  .delim_types               = sirius::from_duckdb_vec(op.mark_types),
++                                                  .dynamic_filter_plan       = std::move(filter_plan),
++                                                  .dynamic_filter_stats_sink = stats});
+     auto& hj                    = *join;
+     hj.dynamic_filter_signature = sirius::op::dynamic_filter_join_signature(
+       duckdb::JoinTypeToString(op.join_type), condition_spellings);
 diff --git a/src/sirius_config.hpp b/src/sirius_config.hpp
-index b4cbb19c..143779d9 100644
+index b4cbb19c..9ab1520b 100644
 --- a/src/sirius_config.hpp
 +++ b/src/sirius_config.hpp
 @@ -24,6 +24,7 @@
@@ -672,25 +1512,25 @@ index b4cbb19c..143779d9 100644
  
 +  /// Engine-owned: which hash joins may use Early Probe Activation. Not YAML-configurable; only
 +  /// the test-only setting `sirius_test_early_probe_activation` changes it.
-+  op::early_probe_mode early_probe = op::early_probe_mode::off;
++  op::early_probe_mode early_probe = op::early_probe_mode::all_joins;
 +
    /**
     * @brief Engine-owned per-GPU cap on the sum of one join's Bloom arrays: the larger of 4x this
     * query's scan batch size (saturating) and `max_build_hash_table_bytes`.
 diff --git a/src/sirius_engine.cpp b/src/sirius_engine.cpp
-index da80707d..8532ff32 100644
+index da80707d..848756f3 100644
 --- a/src/sirius_engine.cpp
 +++ b/src/sirius_engine.cpp
-@@ -22,6 +22,7 @@
+@@ -21,6 +21,7 @@
+ #include "duckdb/main/settings.hpp"
  #include "duckdb/parallel/thread_context.hpp"
  #include "log/logging.hpp"
- #include "op/scan/gpu_ingestible.hpp"
 +#include "op/early_probe_activation.hpp"
+ #include "op/scan/gpu_ingestible.hpp"
  #include "op/scan/sirius_gpu_scan_operator.hpp"
  #include "op/sirius_physical_cte.hpp"
- #include "op/sirius_physical_hash_join.hpp"
-@@ -342,6 +343,41 @@ void sirius_engine::execute()
-   }
+@@ -245,6 +246,41 @@ void sirius_engine::initialize(duckdb::unique_ptr<op::sirius_physical_operator>
+   initialize_internal(*sirius_owned_plan);
  }
  
 +namespace {
@@ -709,8 +1549,8 @@ index da80707d..8532ff32 100644
 +  spaces.reserve(active_gpu_ids.size());
 +  for (auto const* space :
 +       memory_manager.get_memory_spaces_for_tier(cucascade::memory::Tier::GPU)) {
-+    if (space == nullptr || std::ranges::find(active_gpu_ids, space->get_device_id()) ==
-+                              active_gpu_ids.end()) {
++    if (space == nullptr ||
++        std::ranges::find(active_gpu_ids, space->get_device_id()) == active_gpu_ids.end()) {
 +      continue;
 +    }
 +    for (auto const& configured : config.get_memory_space_configs()) {
@@ -728,23 +1568,23 @@ index da80707d..8532ff32 100644
 +
 +}  // namespace
 +
- void sirius_engine::initialize_internal(op::sirius_physical_operator& plan)
+ void sirius_engine::execute()
  {
-   auto sirius_ctx_ptr = context.registered_state->Get<duckdb::SiriusContext>("sirius_state");
-@@ -425,6 +461,13 @@ void sirius_engine::initialize_internal(op::sirius_physical_operator& plan)
-   // Materialize plan-time wiring descriptors into runtime repositories and ports.
-   pipeline::materialize_repository_wiring(result.repository_wirings, *repo_manager);
- 
-+  // Early Probe Activation reads ports, so it is bound once they exist.
-+  op::wire_early_probe_activation(
-+    result.scheduled_pipelines,
-+    early_probe_admission_spaces(
-+      sirius_ctx_ptr->get_memory_manager(), sirius_ctx_ptr->get_config(), build_ctx.active_gpu_ids()),
-+    &sirius_ctx_ptr->get_dynamic_filter_stats());
-+
-   new_scheduled   = std::move(result.scheduled_pipelines);
-   total_pipelines = result.meta_pipeline_count;
- 
+   nvtx_scoped_range nvtx_range{"sirius::query"};
+@@ -287,6 +323,13 @@ void sirius_engine::execute()
+                                           .query_id  = query_id_,
+                                         },
+                                         [&client = context] { return client.IsInterrupted(); });
++      // Early Probe Activation reads each operator's ports and pipeline, which exist from here on.
++      op::wire_early_probe_activation(
++        query_->get_pipelines(),
++        early_probe_admission_spaces(sirius_ctx->get_memory_manager(),
++                                     sirius_ctx->get_config(),
++                                     sirius_ctx->get_task_creator().get_active_gpu_ids(query_id_)),
++        &sirius_ctx->get_dynamic_filter_stats());
+       sirius_ctx->get_task_scheduler().start_query(*query_);
+       sirius_ctx->get_scan_manager().start_preparation(query_id_);
+     });
 diff --git a/src/sirius_extension.cpp b/src/sirius_extension.cpp
 index 6e9e94ba..d9ae8a34 100644
 --- a/src/sirius_extension.cpp
@@ -783,750 +1623,12 @@ index 6e9e94ba..d9ae8a34 100644
    add_sirius_option(config,
                      option_visibility::internal,
                      "enable_dynamic_zone_map_filter",
-diff --git a/src/op/early_probe_activation.cpp b/src/op/early_probe_activation.cpp
-new file mode 100644
-index 00000000..184d942b
---- /dev/null
-+++ b/src/op/early_probe_activation.cpp
-@@ -0,0 +1,317 @@
-+/*
-+ * Copyright 2026, Sirius Contributors.
-+ *
-+ * Licensed under the Apache License, Version 2.0 (the "License");
-+ * you may not use this file except in compliance with the License.
-+ * You may obtain a copy of the License at
-+ *
-+ *     http://www.apache.org/licenses/LICENSE-2.0
-+ *
-+ * Unless required by applicable law or agreed to in writing, software
-+ * distributed under the License is distributed on an "AS IS" BASIS,
-+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-+ * See the License for the specific language governing permissions and
-+ * limitations under the License.
-+ */
-+
-+#include "op/early_probe_activation.hpp"
-+
-+#include "log/logging.hpp"
-+#include "op/dynamic_filter/dynamic_filter_publisher.hpp"
-+#include "op/dynamic_filter/dynamic_filter_stats.hpp"
-+#include "op/dynamic_filter/sirius_dynamic_filter.hpp"
-+#include "op/dynamic_filter/sirius_physical_build_filter.hpp"
-+#include "op/partition_placement.hpp"
-+#include "op/scan/dynamic_filter_merge.hpp"
-+#include "op/scan/sirius_gpu_scan_operator.hpp"
-+#include "op/scan/sirius_physical_dynamic_filter.hpp"
-+#include "op/sirius_physical_hash_join.hpp"
-+#include "op/sirius_physical_operator.hpp"
-+#include "op/sirius_physical_partition.hpp"
-+#include "pipeline/sirius_pipeline.hpp"
-+
-+#include <cucascade/data/data_batch.hpp>
-+#include <cucascade/data/data_repository.hpp>
-+#include <cucascade/memory/memory_space.hpp>
-+
-+#include <exception>
-+#include <limits>
-+#include <unordered_set>
-+#include <utility>
-+
-+namespace sirius::op {
-+namespace {
-+
-+/// Deeper than any plan Sirius produces; a plan beyond it is not activated early.
-+constexpr std::size_t max_walk_depth = 256;
-+
-+constexpr double bytes_per_gib = 1024.0 * 1024.0 * 1024.0;
-+
-+/// The Channel @p op reads as a Consumer, or null when it reads none.
-+[[nodiscard]] std::shared_ptr<sirius_dynamic_filter_set const> consumed_channel(
-+  sirius_physical_operator const& op)
-+{
-+  std::shared_ptr<scan::dynamic_filter_consumer> consumer;
-+  if (op.type == SiriusPhysicalOperatorType::GPU_SCAN) {
-+    consumer = op.Cast<scan::sirius_gpu_scan_operator>().consumer();
-+  } else if (op.type == SiriusPhysicalOperatorType::DYNAMIC_FILTER) {
-+    consumer = op.Cast<scan::sirius_physical_dynamic_filter>().consumer();
-+  }
-+  return consumer ? consumer->channel() : nullptr;
-+}
-+
-+/// The state of one `started_consumers` walk.
-+struct consumer_walk {
-+  std::vector<started_consumer> found;
-+  std::unordered_set<sirius_dynamic_filter_set const*> channels;
-+  std::unordered_set<sirius_physical_operator const*> visited;
-+
-+  void collect(sirius_physical_operator const& op,
-+               std::shared_ptr<pipeline::sirius_pipeline const> const& pipeline)
-+  {
-+    auto channel = consumed_channel(op);
-+    if (channel && channels.insert(channel.get()).second) {
-+      found.push_back({std::move(channel), pipeline});
-+    }
-+  }
-+
-+  /// @return false when the plan is deeper than `max_walk_depth`
-+  [[nodiscard]] bool visit(sirius_physical_operator const& head, std::size_t depth)
-+  {
-+    if (depth > max_walk_depth) { return false; }
-+    if (!visited.insert(&head).second) { return true; }
-+    auto const build_first_join = head.type == SiriusPhysicalOperatorType::HASH_JOIN &&
-+                                  head.Cast<sirius_physical_hash_join>().build_first();
-+    std::shared_ptr<pipeline::sirius_pipeline const> const pipeline = head.get_pipeline();
-+    if (build_first_join || !pipeline) {
-+      collect(head, pipeline);
-+    } else {
-+      // Everything in the pipeline runs as soon as its first operator has input.
-+      for (auto const& member : pipeline->get_operators()) {
-+        collect(member.get(), pipeline);
-+      }
-+    }
-+    for (auto const& port : head.get_ports()) {
-+      if (!port->src_pipeline) { continue; }
-+      if (build_first_join && port.get() == head.try_get_port("default")) { continue; }
-+      auto const producers = std::as_const(*port->src_pipeline).get_operators();
-+      if (producers.empty()) { continue; }
-+      if (!visit(producers.front().get(), depth + 1)) { return false; }
-+    }
-+    return true;
-+  }
-+};
-+
-+[[nodiscard]] double to_gib(std::size_t bytes) noexcept
-+{
-+  return static_cast<double>(bytes) / bytes_per_gib;
-+}
-+
-+}  // namespace
-+
-+std::optional<std::vector<started_consumer>> started_consumers(
-+  sirius_physical_operator const& probe_head)
-+{
-+  consumer_walk walk;
-+  if (!walk.visit(probe_head, 0)) { return std::nullopt; }
-+  return std::move(walk.found);
-+}
-+
-+void early_probe_activation::bind(wiring value) noexcept
-+{
-+  _wiring  = std::move(value);
-+  _state   = state::armed;
-+  _verdict = activation_verdict::build_layout_pending;
-+}
-+
-+bool early_probe_activation::claim(partition_placement const* placement) noexcept
-+{
-+  if (_state != state::armed) { return false; }
-+  ++_measured.evaluations;
-+  try {
-+    _verdict = evaluate(placement);
-+  } catch (...) {
-+    log::log_noexcept([&] {
-+      try {
-+        throw;
-+      } catch (std::exception const& error) {
-+        SIRIUS_LOG_ERROR("[early_probe] join {}: evaluation failed, not activated early: {}",
-+                         _wiring.join_id,
-+                         error.what());
-+      } catch (...) {
-+        SIRIUS_LOG_ERROR("[early_probe] join {}: evaluation failed, not activated early",
-+                         _wiring.join_id);
-+      }
-+    });
-+    leave_armed(state::closed);
-+    return false;
-+  }
-+  if (_verdict != activation_verdict::open) { return false; }
-+  leave_armed(state::activated);
-+  return true;
-+}
-+
-+void early_probe_activation::close() noexcept
-+{
-+  if (_state == state::armed) { leave_armed(state::closed); }
-+}
-+
-+activation_verdict early_probe_activation::evaluate(partition_placement const* placement)
-+{
-+  activation_inputs inputs{
-+    .eligible              = true,
-+    .build_layout_complete = _wiring.build_layout->is_pipeline_finished(),
-+    .session_terminal      = _wiring.session->terminal(),
-+    .pending_channels      = static_cast<std::size_t>(
-+      std::ranges::count_if(_wiring.started,
-+                            [](started_consumer const& consumer) {
-+                              return !consumer.channel->terminal() &&
-+                                     !(consumer.pipeline &&
-+                                       consumer.pipeline->is_pipeline_finished());
-+                            })),
-+    .memory_admitted       = true};
-+  _measured.pending_channels = inputs.pending_channels;
-+  // Memory Admission reads repositories, so it runs only once everything else holds.
-+  if (decide_activation(inputs) == activation_verdict::open) {
-+    inputs.memory_admitted = memory_admitted(placement);
-+  }
-+  return decide_activation(inputs);
-+}
-+
-+bool early_probe_activation::memory_admitted(partition_placement const* placement)
-+{
-+  auto const gpu_count = _wiring.spaces.size();
-+  std::vector<int> gpu_ids(gpu_count);
-+  std::vector<gpu_headroom> headroom(gpu_count);
-+  std::vector<std::size_t> demand(gpu_count, 0);
-+  for (std::size_t index = 0; index < gpu_count; ++index) {
-+    auto const& gpu = _wiring.spaces[index];
-+    // Usage is measured from the capacity, as the space's own spill thresholds are.
-+    auto const available = gpu.space->get_available_memory();
-+    gpu_ids[index]       = gpu.space->get_device_id();
-+    headroom[index]      = {
-+           .used_bytes = available >= gpu.capacity_bytes ? 0 : gpu.capacity_bytes - available,
-+           .stop_threshold_bytes = gpu.stop_threshold_bytes};
-+  }
-+
-+  // False when a batch is locked by a writer, so its size and residency cannot be read now.
-+  auto const charge = [&](cucascade::shared_data_repository const& repository, std::size_t copies) {
-+    for (std::size_t partition = 0; partition < repository.num_partitions(); ++partition) {
-+      auto const placed_on = placement != nullptr && partition < placement->num_partitions()
-+                               ? placement->device_for(partition)
-+                               : std::nullopt;
-+      for (auto const batch_id : repository.get_batch_ids(partition)) {
-+        auto const batch = repository.get_data_batch_by_id(batch_id, partition);
-+        if (!batch) { continue; }  // Claimed since the IDs were listed.
-+        auto const reader = batch->try_to_read_only();
-+        if (!reader) { return false; }
-+        auto const* data = reader->get_data();
-+        if (data == nullptr) { continue; }
-+        auto const* space      = reader->get_memory_space();
-+        auto const resident_on = space != nullptr && space->get_tier() == cucascade::memory::Tier::GPU
-+                                   ? std::optional<int>{space->get_device_id()}
-+                                   : std::nullopt;
-+        charge_build_batch(demand,
-+                           gpu_ids,
-+                           placed_on,
-+                           resident_on,
-+                           data->get_uncompressed_data_size_in_bytes(),
-+                           copies);
-+      }
-+    }
-+    return true;
-+  };
-+  auto const readable = charge(*_wiring.pending_build, pending_build_copies) &&
-+                        charge(*_wiring.deposited_build, deposited_build_copies);
-+
-+  _measured.max_demand_bytes   = gpu_count == 0 ? 0 : std::ranges::max(demand);
-+  _measured.min_headroom_bytes = std::numeric_limits<std::size_t>::max();
-+  for (auto const& gpu : headroom) {
-+    _measured.min_headroom_bytes = std::min(
-+      _measured.min_headroom_bytes,
-+      gpu.used_bytes >= gpu.stop_threshold_bytes ? 0 : gpu.stop_threshold_bytes - gpu.used_bytes);
-+  }
-+  if (gpu_count == 0) { _measured.min_headroom_bytes = 0; }
-+  // Without a GPU to measure, Memory Admission cannot be shown.
-+  return readable && gpu_count != 0 && admits_build_progress(headroom, demand);
-+}
-+
-+void early_probe_activation::leave_armed(state next) noexcept
-+{
-+  _state = next;
-+  if (_wiring.stats != nullptr) {
-+    auto& counter = next == state::activated ? _wiring.stats->early_probe_activations
-+                                             : _wiring.stats->early_probe_activations_closed;
-+    counter.fetch_add(1, std::memory_order_relaxed);
-+  }
-+  log::log_noexcept([&] {
-+    SIRIUS_LOG_INFO("[early_probe] join {} {} verdict={} evaluations={} filter_plan={} "
-+                    "started_consumers={} pending_channels={} demand_gib={:.3f} "
-+                    "headroom_gib={:.3f}",
-+                    _wiring.join_id,
-+                    next == state::activated ? "activated" : "closed",
-+                    to_string(_verdict),
-+                    _measured.evaluations,
-+                    _wiring.has_filter_plan,
-+                    _wiring.started.size(),
-+                    _measured.pending_channels,
-+                    to_gib(_measured.max_demand_bytes),
-+                    to_gib(_measured.min_headroom_bytes));
-+  });
-+}
-+
-+void wire_early_probe_activation(
-+  std::span<std::shared_ptr<pipeline::sirius_pipeline> const> pipelines,
-+  std::span<early_probe_activation::admission_space const> spaces,
-+  dynamic_filter_stats* stats)
-+{
-+  // A Construction Site: finalizing `site` leaves `session` Terminal.
-+  struct construction_site {
-+    dynamic_filter_publication_session const* session;
-+    sirius_physical_operator* site;
-+  };
-+  std::vector<sirius_physical_hash_join*> joins;
-+  std::vector<construction_site> sites;
-+  std::unordered_set<sirius_physical_operator const*> seen;
-+  for (auto const& pipeline : pipelines) {
-+    if (!pipeline) { continue; }
-+    for (auto const& member : pipeline->get_operators()) {
-+      auto& op = member.get();
-+      if (!seen.insert(&op).second) { continue; }
-+      if (op.type == SiriusPhysicalOperatorType::HASH_JOIN) {
-+        auto& join = op.Cast<sirius_physical_hash_join>();
-+        joins.push_back(&join);
-+        if (auto* build = join.build_partition()) {
-+          sites.push_back({&join.dynamic_filter_session(), build});
-+        }
-+      } else if (op.type == SiriusPhysicalOperatorType::BUILD_FILTER) {
-+        auto& stage = op.Cast<sirius_physical_build_filter>();
-+        sites.push_back({&stage.session(), &stage});
-+      }
-+    }
-+  }
-+
-+  for (auto* join : joins) {
-+    if (!join->bind_early_probe(spaces, stats)) { continue; }
-+    join->build_partition()->request_on_pipeline_close(*join);
-+    // A Started Consumer's Channel becomes Terminal when its last Producer does, which is no
-+    // later than the pipeline of that Producer's Construction Site finishing.
-+    auto const started = join->early_probe_state().started();
-+    for (auto* producer : joins) {
-+      if (producer == join) { continue; }
-+      auto const& session = producer->dynamic_filter_session();
-+      auto const publishes_to_started =
-+        std::ranges::any_of(session.plan().probe_targets(), [&](auto const& target) {
-+          return std::ranges::any_of(started, [&](started_consumer const& consumer) {
-+            return consumer.channel.get() == target.filter_set.get();
-+          });
-+        });
-+      if (!publishes_to_started) { continue; }
-+      for (auto const& site : sites) {
-+        if (site.session == &session) { site.site->request_on_pipeline_close(*join); }
-+      }
-+    }
-+  }
-+}
-+
-+}  // namespace sirius::op
-diff --git a/src/op/early_probe_activation.hpp b/src/op/early_probe_activation.hpp
-new file mode 100644
-index 00000000..9027e38f
---- /dev/null
-+++ b/src/op/early_probe_activation.hpp
-@@ -0,0 +1,337 @@
-+/*
-+ * Copyright 2026, Sirius Contributors.
-+ *
-+ * Licensed under the Apache License, Version 2.0 (the "License");
-+ * you may not use this file except in compliance with the License.
-+ * You may obtain a copy of the License at
-+ *
-+ *     http://www.apache.org/licenses/LICENSE-2.0
-+ *
-+ * Unless required by applicable law or agreed to in writing, software
-+ * distributed under the License is distributed on an "AS IS" BASIS,
-+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-+ * See the License for the specific language governing permissions and
-+ * limitations under the License.
-+ */
-+
-+/**
-+ * @file early_probe_activation.hpp
-+ * @brief Early Probe Activation of a build-first hash join: the decision, its inputs, and the latch
-+ *
-+ * A BUILD_PROBE `sirius_physical_hash_join` normally names its probe producer only once its build data is deposited (Ordinary Probe Activation). Early Probe Activation names the probe producer once, earlier: after Build Layout Completion, when the join's own Publication Session is Terminal, the Channel of every Started Consumer is Terminal, and Memory Admission holds. Probe batches then wait in the ordinary repositories; hash probing still waits for each partition's built hash table.
-+ *
-+ * How the pieces interact:
-+ * - `wire_early_probe_activation` runs once per query, after the plan's ports exist. For every eligible join it calls `sirius_physical_hash_join::bind_early_probe`, which fills an `early_probe_activation::wiring`, and it registers the Closure Wakes (`sirius_physical_operator::request_on_pipeline_close`) that make `task_creator` ask the join again when a pipeline it waits for has finished.
-+ * - `sirius_physical_hash_join::get_next_task_hint` calls `early_probe_activation::claim` whenever it would wait for its build, and `early_probe_activation::close` whenever Ordinary Probe Activation has taken over. Both run under the join's `op_state_mutex`, so the class itself takes no lock.
-+ * - `claim` reads only lock-free state (`sirius_pipeline::is_pipeline_finished`, `dynamic_filter_publication_session::terminal`, `sirius_dynamic_filter_set::terminal`) and repository sizes, and decides through the pure functions `decide_activation` and `admits_build_progress`.
-+ *
-+ * A join that is never activated early behaves exactly as without this file.
-+ */
-+
-+#pragma once
-+
-+#include "memory/size_arithmetic.hpp"
-+#include "op/early_probe_mode.hpp"
-+
-+#include <cucascade/data/data_repository.hpp>
-+
-+#include <algorithm>
-+#include <concepts>
-+#include <cstddef>
-+#include <cstdint>
-+#include <iterator>
-+#include <memory>
-+#include <optional>
-+#include <ranges>
-+#include <span>
-+#include <string_view>
-+#include <vector>
-+
-+namespace cucascade::memory {
-+class memory_space;
-+}  // namespace cucascade::memory
-+
-+namespace sirius::pipeline {
-+class sirius_pipeline;
-+}  // namespace sirius::pipeline
-+
-+namespace sirius::op {
-+
-+class dynamic_filter_publication_session;
-+class partition_placement;
-+class sirius_dynamic_filter_set;
-+class sirius_physical_operator;
-+struct dynamic_filter_stats;
-+
-+/**
-+ * @brief Why a join was, or was not yet, activated early
-+ */
-+enum class activation_verdict : std::uint8_t {
-+  open,                  ///< Every condition holds
-+  ineligible,            ///< The join can never be activated early
-+  build_layout_pending,  ///< The build PARTITION pipeline has not finished
-+  session_pending,       ///< The join's own Publication Session is not Terminal
-+  channels_pending,      ///< A Started Consumer's Channel is not Terminal
-+  memory_refused         ///< Memory Admission could not be shown
-+};
-+
-+/**
-+ * @brief The spelling of @p verdict in the `[early_probe]` log line
-+ */
-+[[nodiscard]] constexpr std::string_view to_string(activation_verdict verdict) noexcept
-+{
-+  switch (verdict) {
-+    case activation_verdict::open: return "open";
-+    case activation_verdict::ineligible: return "ineligible";
-+    case activation_verdict::build_layout_pending: return "build_layout_pending";
-+    case activation_verdict::session_pending: return "session_pending";
-+    case activation_verdict::channels_pending: return "channels_pending";
-+    case activation_verdict::memory_refused: return "memory_refused";
-+  }
-+  return "invalid";
-+}
-+
-+/**
-+ * @brief The facts `decide_activation` judges
-+ */
-+struct activation_inputs {
-+  bool eligible              = false;  ///< Decided when the join is bound
-+  bool build_layout_complete = false;  ///< The build PARTITION pipeline has finished
-+  bool session_terminal      = false;  ///< The join's own Publication Session is Terminal
-+  std::size_t pending_channels =
-+    0;  ///< Started Consumers whose Channel is not Terminal and whose pipeline has not finished
-+  bool memory_admitted = false;  ///< `admits_build_progress` over the join's remaining build
-+};
-+
-+/**
-+ * @brief Decides Early Probe Activation from @p inputs
-+ *
-+ * @return `open` when every condition holds; otherwise the first failing condition in the order eligibility, Build Layout Completion, own session, Channels, Memory Admission
-+ */
-+[[nodiscard]] constexpr activation_verdict decide_activation(
-+  activation_inputs const& inputs) noexcept
-+{
-+  if (!inputs.eligible) { return activation_verdict::ineligible; }
-+  if (!inputs.build_layout_complete) { return activation_verdict::build_layout_pending; }
-+  if (!inputs.session_terminal) { return activation_verdict::session_pending; }
-+  if (inputs.pending_channels != 0) { return activation_verdict::channels_pending; }
-+  if (!inputs.memory_admitted) { return activation_verdict::memory_refused; }
-+  return activation_verdict::open;
-+}
-+
-+/**
-+ * @brief One GPU's memory as the Memory Admission of Early Probe Activation reads it
-+ */
-+struct gpu_headroom {
-+  std::size_t used_bytes           = 0;  ///< Live reservations plus resident data
-+  std::size_t stop_threshold_bytes = 0;  ///< Usage at which spilling stops (lower hysteresis edge)
-+};
-+
-+/**
-+ * @brief Whether every GPU stays at or below its spill-stop threshold after the build has finished
-+ *
-+ * This is the Memory Admission of Early Probe Activation. Setting the Build-Progress Demand aside first leaves the whole band between the spill-stop and spill-start thresholds free for early probe output before ordinary backpressure begins.
-+ *
-+ * @param headroom One `gpu_headroom` per GPU of the query
-+ * @param demand_bytes The Build-Progress Demand of each GPU, in the order of @p headroom
-+ * @return true iff `used + demand <= stop` on every GPU and no demand is left without a GPU
-+ */
-+template <std::ranges::input_range Headroom, std::ranges::input_range Demand>
-+  requires std::convertible_to<std::ranges::range_reference_t<Headroom>, gpu_headroom const&> &&
-+           std::convertible_to<std::ranges::range_reference_t<Demand>, std::size_t>
-+[[nodiscard]] constexpr bool admits_build_progress(Headroom&& headroom,
-+                                                   Demand&& demand_bytes) noexcept
-+{
-+  auto demand           = std::ranges::begin(demand_bytes);
-+  auto const demand_end = std::ranges::end(demand_bytes);
-+  for (gpu_headroom const& gpu : headroom) {
-+    std::size_t needed = 0;
-+    if (demand != demand_end) {
-+      needed = *demand;
-+      ++demand;
-+    }
-+    if (gpu.used_bytes > gpu.stop_threshold_bytes ||
-+        needed > gpu.stop_threshold_bytes - gpu.used_bytes) {
-+      return false;
-+    }
-+  }
-+  return demand == demand_end;
-+}
-+
-+/**
-+ * @brief Copies of a build batch its GPU still has to hold while the batch waits for its CONCAT: the concatenated output, and the hash table with its working set
-+ */
-+inline constexpr std::size_t pending_build_copies = 2;
-+
-+/**
-+ * @brief Copies of a build batch its GPU still has to hold once its CONCAT has deposited it: the hash table with its working set
-+ */
-+inline constexpr std::size_t deposited_build_copies = 1;
-+
-+/**
-+ * @brief Adds one build batch's share of the Build-Progress Demand
-+ *
-+ * The batch is charged to the GPU its partition is placed on: its bytes once more if it is not resident there yet, plus @p copies times its bytes. A batch of an unpinned partition, or of a partition placed on a GPU outside @p gpu_ids, may be built anywhere and is charged to every GPU.
-+ *
-+ * @param[in,out] demand_bytes Demand per GPU, in the order of @p gpu_ids; sums saturate
-+ * @param gpu_ids The device IDs of the query's GPUs
-+ * @param placed_on The GPU the batch's partition is placed on, or nullopt when unpinned
-+ * @param resident_on The GPU the batch currently resides on, or nullopt when on no GPU
-+ * @param batch_bytes The batch's uncompressed size
-+ * @param copies `pending_build_copies` or `deposited_build_copies`
-+ */
-+constexpr void charge_build_batch(std::span<std::size_t> demand_bytes,
-+                                  std::span<int const> gpu_ids,
-+                                  std::optional<int> placed_on,
-+                                  std::optional<int> resident_on,
-+                                  std::size_t batch_bytes,
-+                                  std::size_t copies) noexcept
-+{
-+  auto const pinned = placed_on && std::ranges::find(gpu_ids, *placed_on) != gpu_ids.end();
-+  auto const count  = std::min(demand_bytes.size(), gpu_ids.size());
-+  for (std::size_t index = 0; index < count; ++index) {
-+    if (pinned && *placed_on != gpu_ids[index]) { continue; }
-+    auto const landing = resident_on == gpu_ids[index] ? std::size_t{0} : batch_bytes;
-+    auto const needed =
-+      memory::saturating_add(landing, memory::saturating_mul(copies, batch_bytes));
-+    demand_bytes[index] = memory::saturating_add(demand_bytes[index], needed);
-+  }
-+}
-+
-+/**
-+ * @brief A Consumer that naming a join's probe producer can start before any lower build-first hash join activates its own probe side
-+ */
-+struct started_consumer {
-+  std::shared_ptr<sirius_dynamic_filter_set const> channel;  ///< The Channel the Consumer reads
-+  std::shared_ptr<pipeline::sirius_pipeline const>
-+    pipeline;  ///< The pipeline the Consumer runs in; once it has finished the Channel no longer matters
-+};
-+
-+/**
-+ * @brief The Started Consumers below @p probe_head
-+ *
-+ * Walks from @p probe_head through each operator's input ports to the first operator of the port's source pipeline. Every pipeline reached contributes the Consumers of its scan and of its filter operators. A build-first hash join contributes only what lies behind its other ports: its probe side starts later, by the join's own activation, and so do the operators that follow it in its pipeline. Every other operator is followed through all its ports, which may list a Consumer that starts later; that can only delay an activation, never start a scan before its filters.
-+ *
-+ * @param probe_head The first operator of the pipeline that feeds a join's probe port
-+ * @return One entry per distinct Channel, or nullopt when the plan is deeper than the walk supports
-+ */
-+[[nodiscard]] std::optional<std::vector<started_consumer>> started_consumers(
-+  sirius_physical_operator const& probe_head);
-+
-+/**
-+ * @brief The one-time Early Probe Activation of one hash join
-+ *
-+ * Owned by its `sirius_physical_hash_join`. `bind` runs before execution; every other member runs under the join's `op_state_mutex`. An unbound object never activates.
-+ */
-+class early_probe_activation final {
-+ public:
-+  /**
-+   * @brief One GPU of the query, as Memory Admission reads it
-+   */
-+  struct admission_space {
-+    cucascade::memory::memory_space const* space = nullptr;  ///< The GPU's memory space
-+    std::size_t capacity_bytes                   = 0;  ///< The space's configured capacity
-+    std::size_t stop_threshold_bytes             = 0;  ///< The space's configured spill-stop usage
-+  };
-+
-+  /**
-+   * @brief Everything `claim` reads; fixed once bound
-+   */
-+  struct wiring {
-+    std::size_t join_id = 0;        ///< The join's operator ID, for the log line
-+    bool has_filter_plan = false;   ///< Whether the join's Publication Plan is enabled
-+    std::shared_ptr<pipeline::sirius_pipeline const>
-+      build_layout;  ///< The build PARTITION's pipeline; finished at Build Layout Completion
-+    dynamic_filter_publication_session const* session = nullptr;  ///< The join's own session
-+    cucascade::shared_data_repository const* pending_build =
-+      nullptr;  ///< The build CONCAT's input: batches still to be concatenated
-+    cucascade::shared_data_repository const* deposited_build =
-+      nullptr;  ///< The join's build port: concatenated batches whose hash table is not built
-+    std::vector<started_consumer> started;  ///< The join's Started Consumers
-+    std::vector<admission_space> spaces;    ///< The query's GPUs
-+    dynamic_filter_stats* stats = nullptr;  ///< Receives the two early-probe counters; may be null
-+  };
-+
-+  /**
-+   * @brief Arms the join for one Early Probe Activation
-+   *
-+   * Call once, before execution.
-+   */
-+  void bind(wiring value) noexcept;
-+
-+  /**
-+   * @brief Activates the join early if every condition holds now
-+   *
-+   * Evaluates the conditions afresh on every call while the join is armed; a false result changes nothing but the recorded verdict and the evaluation count. Logs the `[early_probe]` line when it activates. A failure while reading the conditions is logged, closes the object, and is reported as not activated.
-+   *
-+   * @param placement The join's partition placement, or null when none is installed (charged as unpinned)
-+   * @return true exactly once: on the call that activates the join
-+   */
-+  [[nodiscard]] bool claim(partition_placement const* placement) noexcept;
-+
-+  /**
-+   * @brief Ends the armed state without activating: Ordinary Probe Activation took over, or the join finalized
-+   *
-+   * Logs the `[early_probe]` line if the join was still armed; otherwise a no-op.
-+   */
-+  void close() noexcept;
-+
-+  /**
-+   * @brief The verdict of the latest `claim`, or `build_layout_pending` before the first, or `ineligible` when unbound
-+   */
-+  [[nodiscard]] activation_verdict last_verdict() const noexcept { return _verdict; }
-+
-+  /**
-+   * @brief The join's Started Consumers; empty when unbound
-+   */
-+  [[nodiscard]] std::span<started_consumer const> started() const noexcept
-+  {
-+    return _wiring.started;
-+  }
-+
-+  /**
-+   * @brief Whether a later `claim` can still activate the join
-+   */
-+  [[nodiscard]] bool armed() const noexcept { return _state == state::armed; }
-+
-+  /**
-+   * @brief Whether `claim` has activated the join
-+   */
-+  [[nodiscard]] bool activated() const noexcept { return _state == state::activated; }
-+
-+ private:
-+  enum class state : std::uint8_t { ineligible, armed, activated, closed };
-+
-+  /// What the evaluations measured, for the log line.
-+  struct measurement {
-+    std::size_t evaluations        = 0;  ///< Calls of `claim` while armed
-+    std::size_t pending_channels   = 0;
-+    std::size_t max_demand_bytes   = 0;  ///< Largest Build-Progress Demand of any GPU
-+    std::size_t min_headroom_bytes = 0;  ///< Smallest `stop - used` of any GPU, 0 when above stop
-+  };
-+
-+  [[nodiscard]] activation_verdict evaluate(partition_placement const* placement);
-+  [[nodiscard]] bool memory_admitted(partition_placement const* placement);
-+  void leave_armed(state next) noexcept;
-+
-+  wiring _wiring;
-+  measurement _measured;
-+  state _state                = state::ineligible;
-+  activation_verdict _verdict = activation_verdict::ineligible;
-+};
-+
-+/**
-+ * @brief Binds Early Probe Activation for every eligible hash join of a converted plan
-+ *
-+ * Call once per query, after `materialize_repository_wiring` has created the ports and before the query starts. For each `sirius_physical_hash_join` that `sirius_physical_hash_join::bind_early_probe` accepts, registers two kinds of Closure Wake targeting the join: on its own build PARTITION, and on the Construction Site of every other join that publishes into the Channel of one of its Started Consumers. A Construction Site's pipeline finishes no earlier than its session becomes Terminal, so these wakes are the notifications of "Build Layout Completion" and "last Producer Terminal".
-+ *
-+ * @param pipelines The query's scheduled pipelines
-+ * @param spaces The query's GPUs, as Memory Admission reads them
-+ * @param stats Receives the early-probe counters; may be null
-+ */
-+void wire_early_probe_activation(
-+  std::span<std::shared_ptr<pipeline::sirius_pipeline> const> pipelines,
-+  std::span<early_probe_activation::admission_space const> spaces,
-+  dynamic_filter_stats* stats);
-+
-+}  // namespace sirius::op
-diff --git a/src/op/early_probe_mode.hpp b/src/op/early_probe_mode.hpp
-new file mode 100644
-index 00000000..d7fb3d70
---- /dev/null
-+++ b/src/op/early_probe_mode.hpp
-@@ -0,0 +1,66 @@
-+/*
-+ * Copyright 2026, Sirius Contributors.
-+ *
-+ * Licensed under the Apache License, Version 2.0 (the "License");
-+ * you may not use this file except in compliance with the License.
-+ * You may obtain a copy of the License at
-+ *
-+ *     http://www.apache.org/licenses/LICENSE-2.0
-+ *
-+ * Unless required by applicable law or agreed to in writing, software
-+ * distributed under the License is distributed on an "AS IS" BASIS,
-+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-+ * See the License for the specific language governing permissions and
-+ * limitations under the License.
-+ */
-+
-+#pragma once
-+
-+#include <array>
-+#include <cstdint>
-+#include <optional>
-+#include <string_view>
-+
-+namespace sirius::op {
-+
-+/**
-+ * @brief Which hash joins may use Early Probe Activation (see `early_probe_activation.hpp`)
-+ *
-+ * An internal ablation control: `operator_params::early_probe` carries it into planning, and only
-+ * the test-only setting `sirius_test_early_probe_activation` can change it.
-+ */
-+enum class early_probe_mode : std::uint8_t {
-+  off,           ///< No join; every join uses Ordinary Probe Activation only
-+  filter_joins,  ///< Joins whose Publication Plan is enabled
-+  all_joins      ///< Every eligible join, with or without a Publication Plan
-+};
-+
-+/**
-+ * @brief The spelling of @p mode in the test-only setting and in logs
-+ */
-+[[nodiscard]] constexpr std::string_view to_string(early_probe_mode mode) noexcept
-+{
-+  switch (mode) {
-+    case early_probe_mode::off: return "off";
-+    case early_probe_mode::filter_joins: return "filter_joins";
-+    case early_probe_mode::all_joins: return "all_joins";
-+  }
-+  return "invalid";
-+}
-+
-+/**
-+ * @brief Parses a spelling produced by `to_string(early_probe_mode)`
-+ *
-+ * @return The mode, or nullopt when @p text names none
-+ */
-+[[nodiscard]] constexpr std::optional<early_probe_mode> parse_early_probe_mode(
-+  std::string_view text) noexcept
-+{
-+  for (auto const mode : std::array{
-+         early_probe_mode::off, early_probe_mode::filter_joins, early_probe_mode::all_joins}) {
-+    if (text == to_string(mode)) { return mode; }
-+  }
-+  return std::nullopt;
-+}
-+
-+}  // namespace sirius::op
 diff --git a/test/cpp/operator/test_early_probe_activation.cpp b/test/cpp/operator/test_early_probe_activation.cpp
 new file mode 100644
-index 00000000..05e4d37a
+index 00000000..0d39c13a
 --- /dev/null
 +++ b/test/cpp/operator/test_early_probe_activation.cpp
-@@ -0,0 +1,918 @@
+@@ -0,0 +1,921 @@
 +/*
 + * Copyright 2026, Sirius Contributors.
 + *
@@ -1545,9 +1647,11 @@ index 00000000..05e4d37a
 +
 +/**
 + * @file test_early_probe_activation.cpp
-+ * @brief Early Probe Activation: the pure decisions, the Started Consumers walk over hand-built plans, and the hint sequence of a real hash join with its PARTITION and CONCAT operators.
++ * @brief Early Probe Activation: the pure decisions, the Started Consumers walk over hand-built
++ * plans, and the hint sequence of a real hash join with its PARTITION and CONCAT operators.
 + *
-+ * The plans are wired by hand: every operator is the only member of its pipeline unless a test says otherwise, and a test finishes a pipeline by setting a flag. No task runs.
++ * The plans are wired by hand: every operator is the only member of its pipeline unless a test says
++ * otherwise, and a test finishes a pipeline by setting a flag. No task runs.
 + */
 +
 +#include "data/data_batch_utils.hpp"
@@ -1655,11 +1759,12 @@ index 00000000..05e4d37a
 +    owned.push_back(duckdb::make_uniq<op::scan::sirius_physical_dynamic_filter>(
 +      duckdb::vector<sirius::logical_type>{},
 +      0,
-+      op::scan::make_dynamic_filter_consumer(result.channel,
-+                                             op::scan::dynamic_filter_apply_mode::MEMBERSHIP_MASKS_ONLY,
-+                                             /*keep_threshold=*/1.0,
-+                                             /*decode_bindings=*/{},
-+                                             /*stats=*/nullptr)));
++      op::scan::make_dynamic_filter_consumer(
++        result.channel,
++        op::scan::dynamic_filter_apply_mode::MEMBERSHIP_MASKS_ONLY,
++        /*keep_threshold=*/1.0,
++        /*decode_bindings=*/{},
++        /*stats=*/nullptr)));
 +    result.op = owned.back().get();
 +    return result;
 +  }
@@ -1673,7 +1778,8 @@ index 00000000..05e4d37a
 +  /// A one-operator pipeline reading no Channel.
 +  std::shared_ptr<controllable_pipeline> scan() { return pipeline({&plain()}); }
 +
-+  [[nodiscard]] std::vector<std::shared_ptr<sirius::pipeline::sirius_pipeline>> all_pipelines() const
++  [[nodiscard]] std::vector<std::shared_ptr<sirius::pipeline::sirius_pipeline>> all_pipelines()
++    const
 +  {
 +    return {pipelines.begin(), pipelines.end()};
 +  }
@@ -1690,10 +1796,10 @@ index 00000000..05e4d37a
 +  partitioned_join tree;
 +  op::sirius_physical_concat* build_concat = nullptr;
 +  op::sirius_physical_concat* probe_concat = nullptr;
-+  std::shared_ptr<controllable_pipeline> build_layout;  ///< The build PARTITION's pipeline
-+  std::shared_ptr<controllable_pipeline> build_delivery;  ///< The build CONCAT's pipeline
-+  std::shared_ptr<controllable_pipeline> probe_delivery;  ///< The probe CONCAT's pipeline
-+  std::shared_ptr<controllable_pipeline> output;  ///< The join's own pipeline
++  std::shared_ptr<controllable_pipeline> build_layout;           ///< The build PARTITION's pipeline
++  std::shared_ptr<controllable_pipeline> build_delivery;         ///< The build CONCAT's pipeline
++  std::shared_ptr<controllable_pipeline> probe_delivery;         ///< The probe CONCAT's pipeline
++  std::shared_ptr<controllable_pipeline> output;                 ///< The join's own pipeline
 +  cucascade::shared_data_repository* pending_build   = nullptr;  ///< The build CONCAT's input
 +  cucascade::shared_data_repository* deposited_build = nullptr;  ///< The join's build port
 +  cucascade::shared_data_repository* probe_input     = nullptr;  ///< The join's probe port
@@ -1740,18 +1846,18 @@ index 00000000..05e4d37a
 +                     early_probe_mode mode = early_probe_mode::all_joins)
 +{
 +  wired_join wired;
-+  wired.tree              = make_partitioned_join(std::move(options));
++  wired.tree               = make_partitioned_join(std::move(options));
 +  wired.join().early_probe = mode;
-+  wired.probe_concat = &wired.join().children[0]->Cast<op::sirius_physical_concat>();
-+  wired.build_concat = &wired.join().children[1]->Cast<op::sirius_physical_concat>();
++  wired.probe_concat       = &wired.join().children[0]->Cast<op::sirius_physical_concat>();
++  wired.build_concat       = &wired.join().children[1]->Cast<op::sirius_physical_concat>();
 +
 +  // Numbered as pipeline conversion would number them.
-+  for (sirius_physical_operator* member : std::initializer_list<sirius_physical_operator*>{
-+         &wired.join(),
-+         wired.build_concat,
-+         wired.probe_concat,
-+         wired.tree.build_partition,
-+         wired.tree.probe_partition}) {
++  for (sirius_physical_operator* member :
++       std::initializer_list<sirius_physical_operator*>{&wired.join(),
++                                                        wired.build_concat,
++                                                        wired.probe_concat,
++                                                        wired.tree.build_partition,
++                                                        wired.tree.probe_partition}) {
 +    member->operator_id = graph.next_operator_id++;
 +  }
 +
@@ -1800,10 +1906,8 @@ index 00000000..05e4d37a
 +                                                cudf::mask_state::UNALLOCATED,
 +                                                stream,
 +                                                space->get_default_allocator()));
-+    auto result = sirius::make_data_batch(cudf::table{std::move(columns)},
-+                                          *space,
-+                                          stream,
-+                                          sirius::telemetry::batch_telemetry_info{});
++    auto result = sirius::make_data_batch(
++      cudf::table{std::move(columns)}, *space, stream, sirius::telemetry::batch_telemetry_info{});
 +    stream.sync();
 +    return result;
 +  }
@@ -1814,13 +1918,13 @@ index 00000000..05e4d37a
 +  gpu_fixture& gpu, std::shared_ptr<op::sirius_dynamic_filter_set> channel)
 +{
 +  std::vector<op::dynamic_filter_publish_plan::probe_target> targets;
-+  targets.push_back({.filter_set               = std::move(channel),
-+                     .route_class              = op::dynamic_filter_route_class::scan,
-+                     .accepts_zone_map_filters = true,
-+                     .key_bindings             = {{.admitted_key_index   = 0,
-+                                                   .channel_push_ordinal = 0,
-+                                                   .probe_storage_type =
-+                                                     cudf::data_type{cudf::type_id::INT32}}}});
++  targets.push_back(
++    {.filter_set               = std::move(channel),
++     .route_class              = op::dynamic_filter_route_class::scan,
++     .accepts_zone_map_filters = true,
++     .key_bindings             = {{.admitted_key_index   = 0,
++                                   .channel_push_ordinal = 0,
++                                   .probe_storage_type   = cudf::data_type{cudf::type_id::INT32}}}});
 +  return op::dynamic_filter_publish_plan{
 +    {{.planner_condition_index = 0,
 +      .build_key_ordinal       = 0,
@@ -1920,9 +2024,9 @@ index 00000000..05e4d37a
 +    CHECK_FALSE(
 +      op::admits_build_progress(std::span<gpu_headroom const>{}, std::array<std::size_t, 1>{0}));
 +  }
-+  STATIC_REQUIRE(op::admits_build_progress(
-+    std::array{gpu_headroom{.used_bytes = 1, .stop_threshold_bytes = 4}},
-+    std::array<std::size_t, 1>{3}));
++  STATIC_REQUIRE(
++    op::admits_build_progress(std::array{gpu_headroom{.used_bytes = 1, .stop_threshold_bytes = 4}},
++                              std::array<std::size_t, 1>{3}));
 +}
 +
 +TEST_CASE("charge_build_batch charges a batch to the GPU that will build it", "[early_probe][unit]")
@@ -1998,7 +2102,7 @@ index 00000000..05e4d37a
 +    auto const build_scan  = graph.filter();
 +    auto const probe_scan  = graph.filter();
 +    auto const after_lower = graph.filter();
-+    auto lower = wire_join(graph, graph.scan(build_scan), graph.scan(probe_scan));
++    auto lower             = wire_join(graph, graph.scan(build_scan), graph.scan(probe_scan));
 +    // A filter operator that follows the lower join in its pipeline runs only once it probes.
 +    graph.build_state.add_pipeline_operator(*lower.output, *after_lower.op);
 +    after_lower.op->set_pipeline(lower.output);
@@ -2014,10 +2118,10 @@ index 00000000..05e4d37a
 +    auto const build_scan  = graph.filter();
 +    auto const probe_scan  = graph.filter();
 +    auto const after_lower = graph.filter();
-+    auto lower = wire_join(graph,
++    auto lower             = wire_join(graph,
 +                           graph.scan(build_scan),
 +                           graph.scan(probe_scan),
-+                           {.join_type = duckdb::JoinType::RIGHT});
++                                       {.join_type = duckdb::JoinType::RIGHT});
 +    REQUIRE_FALSE(lower.join().build_first());
 +    graph.build_state.add_pipeline_operator(*lower.output, *after_lower.op);
 +    after_lower.op->set_pipeline(lower.output);
@@ -2049,8 +2153,8 @@ index 00000000..05e4d37a
 +    auto const upper_build = graph.filter();
 +    auto const lower_build = graph.filter();
 +    auto const lower_probe = graph.filter();
-+    auto lower = wire_join(graph, graph.scan(lower_build), graph.scan(lower_probe));
-+    auto upper = wire_join(graph, graph.scan(upper_build), lower.output);
++    auto lower             = wire_join(graph, graph.scan(lower_build), graph.scan(lower_probe));
++    auto upper             = wire_join(graph, graph.scan(upper_build), lower.output);
 +
 +    auto const started = op::started_consumers(*upper.probe_concat);
 +    CHECK(channels_of(started) == sorted({lower_build.channel.get()}));
@@ -2058,7 +2162,7 @@ index 00000000..05e4d37a
 +
 +  SECTION("a plan deeper than the walk supports yields no answer")
 +  {
-+    auto const deep_scan = graph.filter();
++    auto const deep_scan           = graph.filter();
 +    auto producer                  = graph.scan(deep_scan);
 +    sirius_physical_operator* head = nullptr;
 +    for (int level = 0; level < 300; ++level) {
@@ -2194,10 +2298,10 @@ index 00000000..05e4d37a
 +  plan graph;
 +  auto const probe_scan = graph.filter();
 +  // `other` publishes into the scan this join's probe side starts; it sits elsewhere in the plan.
-+  auto other = wire_join(graph,
++  auto other      = wire_join(graph,
 +                         graph.scan(),
 +                         graph.scan(),
-+                         {.filter_plan = plan_publishing_to(gpu, probe_scan.channel)});
++                              {.filter_plan = plan_publishing_to(gpu, probe_scan.channel)});
 +  auto probe_side = graph.scan(probe_scan);
 +  auto wired      = wire_join(graph, graph.scan(), probe_side);
 +  other.join().seal_dynamic_filter_plan();
@@ -2264,8 +2368,8 @@ index 00000000..05e4d37a
 +  plan graph;
 +  auto const target = graph.filter();
 +  auto wired        = wire_join(graph,
-+                                graph.scan(),
-+                                graph.scan(target),
++                         graph.scan(),
++                         graph.scan(target),
 +                                {.filter_plan = plan_publishing_to(gpu, target.channel)});
 +  wired.join().seal_dynamic_filter_plan();
 +  op::wire_early_probe_activation(graph.all_pipelines(), gpu.spaces(), &gpu.stats);
@@ -2290,12 +2394,13 @@ index 00000000..05e4d37a
 +
 +  SECTION("filter_joins arms a join with a Publication Plan and leaves the others alone")
 +  {
-+    auto with_plan    = wire_join(graph,
-+                                  graph.scan(),
-+                                  graph.scan(target),
-+                                  {.filter_plan = plan_publishing_to(gpu, target.channel)},
-+                                  early_probe_mode::filter_joins);
-+    auto without_plan = wire_join(graph, graph.scan(), graph.scan(), {}, early_probe_mode::filter_joins);
++    auto with_plan = wire_join(graph,
++                               graph.scan(),
++                               graph.scan(target),
++                               {.filter_plan = plan_publishing_to(gpu, target.channel)},
++                               early_probe_mode::filter_joins);
++    auto without_plan =
++      wire_join(graph, graph.scan(), graph.scan(), {}, early_probe_mode::filter_joins);
 +    op::wire_early_probe_activation(graph.all_pipelines(), gpu.spaces(), &gpu.stats);
 +    CHECK(with_plan.join().early_probe_state().armed());
 +    CHECK_FALSE(without_plan.join().early_probe_state().armed());
@@ -2334,7 +2439,7 @@ index 00000000..05e4d37a
 +                                  duckdb::JoinType::RIGHT,
 +                                  duckdb::JoinType::RIGHT_SEMI,
 +                                  duckdb::JoinType::RIGHT_ANTI);
-+  auto wired = wire_join(graph, graph.scan(), graph.scan(), {.join_type = join_type});
++  auto wired           = wire_join(graph, graph.scan(), graph.scan(), {.join_type = join_type});
 +  op::wire_early_probe_activation(graph.all_pipelines(), gpu.spaces(), &gpu.stats);
 +  CHECK_FALSE(wired.join().early_probe_state().armed());
 +  CHECK(wired.tree.build_partition->pipeline_close_requests().empty());
@@ -2447,10 +2552,10 @@ index 00000000..05e4d37a
 +}
 diff --git a/test/cpp/pipeline/test_pipeline_closure_wake.cpp b/test/cpp/pipeline/test_pipeline_closure_wake.cpp
 new file mode 100644
-index 00000000..914d12f2
+index 00000000..00aea0a5
 --- /dev/null
 +++ b/test/cpp/pipeline/test_pipeline_closure_wake.cpp
-@@ -0,0 +1,216 @@
+@@ -0,0 +1,217 @@
 +/*
 + * Copyright 2026, Sirius Contributors.
 + *
@@ -2469,7 +2574,8 @@ index 00000000..914d12f2
 +
 +/**
 + * @file test_pipeline_closure_wake.cpp
-+ * @brief A finished pipeline requests its Closure Wake targets once, after finalizing its operators and outside its status lock, and a retiring query drops the request.
++ * @brief A finished pipeline requests its Closure Wake targets once, after finalizing its operators
++ * and outside its status lock, and a retiring query drops the request.
 + */
 +
 +#include "catch.hpp"
@@ -2564,7 +2670,7 @@ index 00000000..914d12f2
 +    return result;
 +  }
 +
-+  sirius::query_id_t query_id = sirius::make_query_id(21);
++  sirius::query_id_t query_id  = sirius::make_query_id(21);
 +  std::size_t next_operator_id = 0;
 +  sirius::pipeline::pipeline_build_context build_ctx{nullptr};
 +  std::unique_ptr<sirius::memory::sirius_memory_reservation_manager> memory_manager;

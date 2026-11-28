@@ -26,3 +26,99 @@ index cd61e1e2..ba33ef1a 160000
 @@ -1 +1 @@
 -Subproject commit cd61e1e26a038e82d6550a3ebbe0fbbfe7da78e3
 +Subproject commit ba33ef1a2fb3c6519e819cd767bb8fd1677f1323-dirty
+diff --git a/src/memory/host_or.cpp b/src/memory/host_or.cpp
+index 4ac4beea..1bde717f 100644
+--- a/src/memory/host_or.cpp
++++ b/src/memory/host_or.cpp
+@@ -16,22 +16,20 @@
+ 
+ #include "memory/host_or.hpp"
+ 
++#include "log/logging.hpp"
++
+ #include <cucascade/exec/thread_util.hpp>
+ 
+ #include <algorithm>
+ #include <chrono>
+ #include <cstdint>
+ #include <cstring>
++#include <exception>
+ #include <thread>
+ 
+ #if defined(__x86_64__)
+ #include <immintrin.h>
+ #endif
+-#if defined(__linux__)
+-#include <pthread.h>
+-#include <sched.h>
+-#include <unistd.h>
+-#endif
+ 
+ namespace sirius::memory {
+ 
+@@ -90,23 +88,6 @@ __attribute__((target("avx512f"))) void or_avx512(
+ }
+ #endif
+ 
+-/**
+- * @brief Lets the calling thread run on every CPU the process's main thread may use.
+- *
+- * A new thread inherits the CPU set of the thread that starts it, and the engine starts the helpers
+- * from a thread it has bound to a few CPUs; helpers confined there would run one after the other.
+- */
+-void use_process_cpus() noexcept
+-{
+-#if defined(__linux__)
+-  cpu_set_t cpus;
+-  CPU_ZERO(&cpus);
+-  if (::sched_getaffinity(::getpid(), sizeof(cpus), &cpus) == 0) {
+-    (void)::pthread_setaffinity_np(::pthread_self(), sizeof(cpus), &cpus);
+-  }
+-#endif
+-}
+-
+ void pause() noexcept
+ {
+ #if defined(__x86_64__)
+@@ -147,14 +128,29 @@ std::shared_ptr<host_or_workers> host_or_workers::shared()
+ 
+ host_or_workers::host_or_workers(unsigned threads) : _open_count{0}
+ {
+-  _helpers.reserve(std::max(threads, 1U) - 1);
++  auto const wanted = std::max(threads, 1U) - 1;
++  _helpers.reserve(wanted);
+   try {
+-    for (unsigned helper = 1; helper < threads; ++helper) {
++    while (_helpers.size() < wanted) {
+       _helpers.emplace_back([this] { help(); });
+     }
+-  } catch (...) {
+-    // A thread that cannot start leaves fewer helpers, not a failed engine.
++  } catch (std::exception const& error) {
++    // The system refused another thread. Jobs stay complete with fewer helpers, because the
++    // submitting thread runs every part no helper takes; they only run on fewer cores.
++    sirius::log::log_noexcept([&] {
++      SIRIUS_LOG_WARN(
++        "[host_or_workers] started {} of {} helper threads ({}); host ORs use fewer cores.",
++        _helpers.size(),
++        wanted,
++        error.what());
++    });
+   }
++  sirius::log::log_noexcept([&] {
++    SIRIUS_LOG_DEBUG(
++      "[host_or_workers] {} helper thread(s) on the {} CPU(s) of the thread that started them.",
++      _helpers.size(),
++      cucascade::exec::thread_util::get_current_thread_affinity().size());
++  });
+ }
+ 
+ host_or_workers::~host_or_workers()
+@@ -215,7 +211,6 @@ void host_or_workers::run_job(unsigned parts, part_function invoke, void* contex
+ void host_or_workers::help()
+ {
+   using clock = std::chrono::steady_clock;
+-  use_process_cpus();
+   (void)cucascade::exec::thread_util::set_current_thread_name("host-or");
+   std::unique_lock lock{_mutex};
+   for (;;) {

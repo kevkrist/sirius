@@ -291,3 +291,12 @@ Not run: the whole unit suite (`make test`), sanitizers, per-commit builds of th
 5. Whole unit suite and sanitizer runs before the PR is opened; PR text numbers = section 6.1.
 6. Coverage stays this 4-GPU box (islands {0,1},{2,3}); full-P2P and no-P2P machines are covered by unit tests with divided / forced groupings only.
 7. `runs/xfer_main` (earlier session) contains no valid measurement (CLI error, rc=2 everywhere); ignore it.
+
+## Checkpoint log 4 (review resolution, 2026-11-28 evening)
+- Start: prod/xfer-main 8c99539f kept as `prod/xfer-main-pre-review`. Work in $R/wt-xfer with fixup commits, autosquashed at the end. S6 depends on 67aeb069: untouched; new stack branches = prod/stack2-*.
+- Plan: (F1) new `test/cpp/operator/unite_test_utils.hpp` (arrays on fixture GPUs + workspace oracle written from the design text, no `union_plan` use),
+  `test_dynamic_filter_unite.cpp` (sirius_unittest), `test_dynamic_filter_unite_fault.cpp` (sirius_cuda_fault_test) -> folded into the "add unite" commit;
+  builder-level `expect_workspace` replaced by that oracle (switch commit); `union_plan::merge_slots` (test-only) deleted.
+  (F5) unite @throw / @return + docs thread cap. (F6) main's `SiriusContext::initialize` now builds the manager inside `startup_affinity`
+  (worker startup CPUs, #2463; not in the old stack base where the 1-CPU confinement was found) -> check whether `use_process_cpus` is still needed; thread-start failure logged.
+  (F4) publisher log names the route. Proposals F2/F3/F4-structure -> "Review resolution" section.
