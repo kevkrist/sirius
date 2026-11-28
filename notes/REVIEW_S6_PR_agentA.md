@@ -6,3 +6,4 @@ Build: `$R/runs/s6r/bin/sbuild.sh clang-tsan|clang-asan` (flock machine.lock, BU
 - agentA build clang-tsan rc=2 22:27:34 head=b25915b4 log=/opt/dlami/nvme/dfperf/runs/s6r/logs/build_clang-tsan.log
 - tsan build #1 failed at [662/1498]: src/expression/from_duckdb.cpp:376 'duckdb_re2' undeclared under clang preset (<re2/re2.h> resolves to non-duckdb re2; file not in S6 diff -> pre-existing clang-preset breakage). Review-only include workaround applied on review/s6-tsan.
 - agentA build clang-tsan rc=2 22:50:05 head=b25915b4 log=/opt/dlami/nvme/dfperf/runs/s6r/logs/build_clang-tsan.log
+- tsan build #2 failed [102/839]: also thrift (boost missing) -> root cause: clang keeps '-isystem $CONDA_PREFIX/include' ahead of duckdb/third_party (gcc demotes it). Reverted source edit; sbuild.sh now reconfigures with CMAKE_CXX_FLAGS += -isystem duckdb/third_party/{re2,thrift} (review-only).
