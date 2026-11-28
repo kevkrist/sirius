@@ -67,7 +67,7 @@ index 7b54c2bc..10020e1a 100644
  On multiple GPUs, consumers select only a replica owned by their current device. Membership replicas use the shared `memory::enqueue_device_copy` helper: a successful source-pool grant selects the peer-copy API, otherwise managed pinned HOST blocks stage the entire transfer. Each leg is submitted as a batch where supported, with one completion wait per leg before return; peer copies complete in the existing replica drain. Zone-map bounds are cloned per device. A GPU with no ready local replica skips that filter rather than dereferencing remote storage.
  
 diff --git a/docs/super-sirius/memory-management.md b/docs/super-sirius/memory-management.md
-index 2f6f94b3..7c5c61c0 100644
+index 2f6f94b3..8ea200bb 100644
 --- a/docs/super-sirius/memory-management.md
 +++ b/docs/super-sirius/memory-management.md
 @@ -156,6 +156,26 @@ The downgrade executor uses a request-based model with tiered candidate fetching
@@ -90,7 +90,7 @@ index 2f6f94b3..7c5c61c0 100644
 +admitted  <=>  used(g) + demand(g) <= stop(g)  for every GPU g
 +```
 +
-+`demand` is the Build-Progress Demand. The whole band between the stop and trigger thresholds (20% of capacity with the defaults 0.6 and 0.8) then remains for early probe output before ordinary downgrading even starts; beyond it the existing reservation and downgrade rules apply unchanged. The rule is the same for joins with and without a Publication Plan and uses no estimate of the probe side. The copies are internal constants (`pending_build_copies`, `deposited_build_copies` in `src/op/early_probe_activation.hpp`). The inputs are the build CONCAT's input repository, the join's build port, the join's partition placement, and each GPU space's `get_max_memory()` / `get_available_memory()`; the stop threshold comes from Sirius's configuration of the space because cuCascade does not expose it. A batch that a writer holds cannot be measured without blocking, so the join is refused for that evaluation.
++`demand` is the Build-Progress Demand. The whole band between the stop and trigger thresholds (20% of capacity with the defaults 0.6 and 0.8) then remains for early probe output before ordinary downgrading even starts; beyond it the existing reservation and downgrade rules apply unchanged. The rule is the same for joins with and without a Publication Plan and uses no estimate of the probe side. The copies are internal constants (`pending_build_copies`, `deposited_build_copies` in `src/op/early_probe_activation.hpp`). The inputs are the build CONCAT's input repository, the join's build port, the join's partition placement, and each GPU space's `get_available_memory()`; the capacity and the stop threshold come from Sirius's configuration of the space because cuCascade does not expose them (`get_max_memory()` is the reservation limit, not the capacity). A batch that a writer holds cannot be measured without blocking, so the join is refused for that evaluation.
 +
 +A refusal is never final: the rule is read again on every later request that reaches the join while it waits for its build, and Ordinary Probe Activation remains. There is no timer and no memory-release notification. An activation is not revoked.
 +
@@ -678,7 +678,7 @@ index b4cbb19c..143779d9 100644
     * @brief Engine-owned per-GPU cap on the sum of one join's Bloom arrays: the larger of 4x this
     * query's scan batch size (saturating) and `max_build_hash_table_bytes`.
 diff --git a/src/sirius_engine.cpp b/src/sirius_engine.cpp
-index da80707d..bb816922 100644
+index da80707d..8532ff32 100644
 --- a/src/sirius_engine.cpp
 +++ b/src/sirius_engine.cpp
 @@ -22,6 +22,7 @@
@@ -689,14 +689,15 @@ index da80707d..bb816922 100644
  #include "op/scan/sirius_gpu_scan_operator.hpp"
  #include "op/sirius_physical_cte.hpp"
  #include "op/sirius_physical_hash_join.hpp"
-@@ -342,6 +343,38 @@ void sirius_engine::execute()
+@@ -342,6 +343,41 @@ void sirius_engine::execute()
    }
  }
  
 +namespace {
 +
 +/// The query's GPUs as the Memory Admission of Early Probe Activation reads them: each GPU's memory
-+/// space with the usage at which its spilling stops, from the space's own configuration. A GPU
++/// space with its capacity and the usage at which its spilling stops, from the space's own
++/// configuration (cuCascade exposes neither). A GPU
 +/// without a configured space is left out, which keeps every join on Ordinary Probe Activation
 +/// only if no GPU remains.
 +[[nodiscard]] std::vector<op::early_probe_activation::admission_space> early_probe_admission_spaces(
@@ -715,7 +716,9 @@ index da80707d..bb816922 100644
 +    for (auto const& configured : config.get_memory_space_configs()) {
 +      auto const* gpu = std::get_if<cucascade::memory::gpu_memory_space_config>(&configured);
 +      if (gpu != nullptr && gpu->device_id == space->get_device_id()) {
-+        spaces.push_back({.space = space, .stop_threshold_bytes = gpu->downgrade_stop_threshold()});
++        spaces.push_back({.space                = space,
++                          .capacity_bytes       = gpu->memory_capacity,
++                          .stop_threshold_bytes = gpu->downgrade_stop_threshold()});
 +        break;
 +      }
 +    }
@@ -728,7 +731,7 @@ index da80707d..bb816922 100644
  void sirius_engine::initialize_internal(op::sirius_physical_operator& plan)
  {
    auto sirius_ctx_ptr = context.registered_state->Get<duckdb::SiriusContext>("sirius_state");
-@@ -425,6 +458,13 @@ void sirius_engine::initialize_internal(op::sirius_physical_operator& plan)
+@@ -425,6 +461,13 @@ void sirius_engine::initialize_internal(op::sirius_physical_operator& plan)
    // Materialize plan-time wiring descriptors into runtime repositories and ports.
    pipeline::materialize_repository_wiring(result.repository_wirings, *repo_manager);
  
@@ -782,10 +785,10 @@ index 6e9e94ba..d9ae8a34 100644
                      "enable_dynamic_zone_map_filter",
 diff --git a/src/op/early_probe_activation.cpp b/src/op/early_probe_activation.cpp
 new file mode 100644
-index 00000000..b6e49e94
+index 00000000..184d942b
 --- /dev/null
 +++ b/src/op/early_probe_activation.cpp
-@@ -0,0 +1,316 @@
+@@ -0,0 +1,317 @@
 +/*
 + * Copyright 2026, Sirius Contributors.
 + *
@@ -973,12 +976,13 @@ index 00000000..b6e49e94
 +  std::vector<gpu_headroom> headroom(gpu_count);
 +  std::vector<std::size_t> demand(gpu_count, 0);
 +  for (std::size_t index = 0; index < gpu_count; ++index) {
-+    auto const& gpu       = _wiring.spaces[index];
-+    auto const capacity   = gpu.space->get_max_memory();
-+    auto const available  = gpu.space->get_available_memory();
-+    gpu_ids[index]        = gpu.space->get_device_id();
-+    headroom[index]       = {.used_bytes           = available >= capacity ? 0 : capacity - available,
-+                             .stop_threshold_bytes = gpu.stop_threshold_bytes};
++    auto const& gpu = _wiring.spaces[index];
++    // Usage is measured from the capacity, as the space's own spill thresholds are.
++    auto const available = gpu.space->get_available_memory();
++    gpu_ids[index]       = gpu.space->get_device_id();
++    headroom[index]      = {
++           .used_bytes = available >= gpu.capacity_bytes ? 0 : gpu.capacity_bytes - available,
++           .stop_threshold_bytes = gpu.stop_threshold_bytes};
 +  }
 +
 +  // False when a batch is locked by a writer, so its size and residency cannot be read now.
@@ -1104,10 +1108,10 @@ index 00000000..b6e49e94
 +}  // namespace sirius::op
 diff --git a/src/op/early_probe_activation.hpp b/src/op/early_probe_activation.hpp
 new file mode 100644
-index 00000000..c7d7bcf7
+index 00000000..9027e38f
 --- /dev/null
 +++ b/src/op/early_probe_activation.hpp
-@@ -0,0 +1,336 @@
+@@ -0,0 +1,337 @@
 +/*
 + * Copyright 2026, Sirius Contributors.
 + *
@@ -1340,6 +1344,7 @@ index 00000000..c7d7bcf7
 +   */
 +  struct admission_space {
 +    cucascade::memory::memory_space const* space = nullptr;  ///< The GPU's memory space
++    std::size_t capacity_bytes                   = 0;  ///< The space's configured capacity
 +    std::size_t stop_threshold_bytes             = 0;  ///< The space's configured spill-stop usage
 +  };
 +
@@ -1518,10 +1523,10 @@ index 00000000..d7fb3d70
 +}  // namespace sirius::op
 diff --git a/test/cpp/operator/test_early_probe_activation.cpp b/test/cpp/operator/test_early_probe_activation.cpp
 new file mode 100644
-index 00000000..6d2cd1bf
+index 00000000..05e4d37a
 --- /dev/null
 +++ b/test/cpp/operator/test_early_probe_activation.cpp
-@@ -0,0 +1,912 @@
+@@ -0,0 +1,918 @@
 +/*
 + * Copyright 2026, Sirius Contributors.
 + *
@@ -1767,8 +1772,9 @@ index 00000000..6d2cd1bf
 +
 +/// One GPU with a real memory space, as Memory Admission reads it.
 +struct gpu_fixture {
++  static constexpr std::size_t capacity = std::size_t{512} << 20;
 +  std::unique_ptr<sirius::memory::sirius_memory_reservation_manager> memory_manager =
-+    sirius::test::operator_utils::initialize_memory_manager(1);
++    sirius::test::operator_utils::initialize_memory_manager(1, {.gpu_bytes = capacity});
 +  cucascade::memory::memory_space* space =
 +    memory_manager->get_memory_space(cucascade::memory::Tier::GPU, 0);
 +  op::dynamic_filter_stats stats;
@@ -1777,8 +1783,12 @@ index 00000000..6d2cd1bf
 +  [[nodiscard]] std::vector<early_probe_activation::admission_space> spaces(
 +    std::size_t stop_threshold_bytes = std::numeric_limits<std::size_t>::max()) const
 +  {
-+    return {{.space = space, .stop_threshold_bytes = stop_threshold_bytes}};
++    return {
++      {.space = space, .capacity_bytes = capacity, .stop_threshold_bytes = stop_threshold_bytes}};
 +  }
++
++  /// The GPU's usage as Memory Admission measures it.
++  [[nodiscard]] std::size_t used() const { return capacity - space->get_available_memory(); }
 +
 +  /// A one-column batch of `rows` INT64 values resident on the GPU.
 +  [[nodiscard]] std::shared_ptr<cucascade::data_batch> batch(cudf::size_type rows) const
@@ -2370,7 +2380,8 @@ index 00000000..6d2cd1bf
 +  auto const batch = gpu.batch(1 << 16);  // 512 KiB resident on the GPU
 +  auto const bytes = batch->to_read_only().get_data()->get_uncompressed_data_size_in_bytes();
 +  REQUIRE(bytes >= (std::size_t{1} << 19));
-+  auto const used = gpu.space->get_max_memory() - gpu.space->get_available_memory();
++  auto const used = gpu.used();
++  REQUIRE(used >= bytes);
 +
 +  SECTION("a pending batch needs two more copies; once its CONCAT claimed it the join is admitted")
 +  {
