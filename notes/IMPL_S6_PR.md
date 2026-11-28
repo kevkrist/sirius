@@ -6,7 +6,17 @@ verification builds). Run dir `$R/runs/s6`. Status line and authoritative heads:
 
 ## 0. Status and branch heads
 
-@@STATUS@@
+**DONE (implementation + gates), not yet reviewed.** 2026-11-28 22:10 UTC.
+
+| Branch | Head | Content |
+|---|---|---|
+| `prod/s6-contract-2570` | **9f411000** | base 67aeb069 + C2 `96cae353` + C1 `9f411000` (to be moved into #2570) |
+| `prod/s6` | **b25915b4** | contract branch + 7 commits: `33675a0d` Closure Wake, `7dc9844e` policy, `ed0fcef8` walk + latch, `31ce1984` join + wiring (default off), `adb67540` default filter_joins, `f8784aea` default all_joins, `b25915b4` docs + GLOSSARY |
+
+Both are pushed to the fork by `backup.sh` as `dfperf/prod/s6-contract-2570`, `dfperf/prod/s6`. Worktrees: `$R/wt-s6`
+(prod/s6, built), `$R/wt-s6-split` (detached series `split/s6` = same head, built, full unit suite ran here).
+Verdict: G1 -546 ms (PASS, hint route), G2 -267, G4 +3, G3 55 joins activated / 0 held, G5 0 early scan tasks, G6 22/22,
+G8 0 hangs / 40 shapes = CPU, shadow rule intact, pressure completes with equal results; G7 marginal (+2.8 / +3.9 GiB vs 3.5).
 
 ## 1. What was built
 
@@ -112,11 +122,132 @@ Exact commands: `flock $R/machine.lock pixi run make test` (in the worktree); fo
 
 ## 4. Gates (section 11 of the design), one session vs the base build
 
-@@GATES@@
+Session: tag `g1`, 2026-11-28 18:04 - 20:24 UTC, 22 queries x 4 arms x 2 fresh processes x (1 warm + 5 hot), first hot dropped
+(8 hot samples per arm and query), per query ONE lock hold with the order base, all, filter, off, off, filter, all, base;
+176 processes, all rc 0. Arms: **base** = `$R/wt-stack` (prod/stack-2570-on-xfer 67aeb069); **all** = `$R/wt-s6` default
+(`all_joins`); **filter** / **off** = same binary with `SET sirius_test_early_probe_activation` (test options). Config:
+`/home/ubuntu/sirius/specific_config.yaml` unmodified (md5 30cb0741...). Measured binary: tree ce0c7771 = final tree b25915b4
+minus two cosmetic changes made afterwards (a header file comment reflowed, one unused test constant removed); the final
+tree was rebuilt and passed the whole unit suite, its timing was not re-measured.
+Scripts `$R/runs/s6/bin/` (`session.sh`, `one_query.sh`, `table.py`, `g3.py`, `pressure.py`, `shapes*.py|sh`), raw
+`$R/runs/s6/g1_<arm><n>/`, tables `$R/runs/s6/out/`.
+
+### 4.1 Summary
+
+| Gate | Requirement | Result | Verdict |
+|---|---|---|---|
+| G1 suite, all_joins vs base | <= -450 ms; no query worse than max(3%, 10 ms) | **14881 -> 14335 ms = -546 ms (-3.67%)**; worst query +0.7 ms (q19) | **PASS** (hint route; contingency variant B not needed, not built) |
+| G2 suite, filter_joins vs base | <= -260 ms | **-267 ms (-1.79%)**; worst +9.7 ms (q9, 0.7%) | PASS (by 7 ms) |
+| G4 off vs base | within +-30 ms | **+3 ms (+0.02%)**; largest |delta| 10.2 ms (q9, 0.7%) | PASS |
+| G3 release log | every eligible join activated, none held | 55 distinct joins activated in each of 12 hot windows per process pair (660 activations), **0 held** (0 `channels_pending`, 0 `memory_refused`, 0 `session_pending` at close); 3 joins per pass closed with `evaluations=0` (never BUILD_PROBE: q2 j42 MIXED_JOIN, one each in q17, q20); filter_joins arm: 42 activated, 0 held; off arm: no line | PASS. (Design said 56 on the old tip; the base here is about 80 main commits newer + shadow rule + transfer PR, the count is what this base arms in BUILD_PROBE mode) |
+| G5 ordering | 0 consumer scan tasks before a publication targeting the scan; DYNAMIC_FILTER rows equal | Quent (`out/g5_quent_*.md`): 176 join-instances per process, **0 consumer scan tasks started before publication** (all1, all2, base1); smallest gap publication -> first consumer task created +0.037 ms (base +0.236), median 0.10 ms (base 2.43). TRACE pass (`out/g5_cmp_logs.md`, 22 queries): `[dynamic_filter_key]` sets equal 22/22, compressed-scan "kept" classes equal 22/22, rows in / out of all 44 DYNAMIC_FILTER operators equal 22/22, rows produced by every operator equal 20/22; q11 and q16 differ only in SORT_SAMPLE / SORT_PARTITION, whose sampled rows also differ between two iterations of the base itself | PASS |
+| G6 results | 22/22 identical | 22/22 identical in all four arms, every process (q11 after sorting) | PASS |
+| G7 memory (q18) | resident batches <= base + 3.5 GiB on the worst GPU; 0 OOM / retry / downgrade lines | q18 worst GPU resident batches: base 15.7 / 15.7 GiB (2 processes, median of hot), all 18.5 / 19.6 = **+2.8 / +3.9 GiB**; batch + reservations 52.3 / 51.6 -> 53.8 / 55.1 of 85.5 GiB. No other query grows (q9 14.1 -> 10.7). 0 OOM / retry / downgrade lines in the 44 `all` processes | **MARGINAL**: +3.9 in one of two processes exceeds the 3.5 bound by 0.4 GiB (batch granularity on this query is about 0.8 - 1 GiB; q1, which has no join, moves 15.6 -> 16.4 between base processes) |
+| G8 shapes | 0 hangs, equal to DuckDB CPU | 40 statements (the verifier's 37 + 3 added: two zero-row builds, a stacked chain without filters) x 2, then 15 interrupts each followed by a normal query, then 2 connections x 8 statements concurrently. Unpinned: base, all, filter, off: **0 hangs, rc 0, 40/40 equal to DuckDB CPU**, concurrent 16/16 equal, after-interrupt 16/16 correct, 13 of 15 interrupts landed mid-query. Pinned / compressed (7 tables pinned with compression plans): base, all: 40/40 equal to CPU, 0 hangs, concurrent 16/16, 5 of 15 interrupts landed (queries take 50 ms). `all` activations: 173 unpinned / 175 pinned, 0 held. One shape (2 statements) falls back to DuckDB in every arm ("arbitrary join conditions") | PASS |
+| Shadow rule (Q12) | q21 j18, q8 j41 still shadowed | `[dynamic_filter_key] ... join=18 ... reason=shadowed` (q21) and `join=41 ... reason=shadowed` (q8) in both iterations of the TRACE pass, base and all; all other key lines equal | PASS |
+| Pressure (Q6, TEST configs only) | early probe output under pressure: refusal or completion with downgrade, no OOM failure, results equal | see 4.4: 15 (query, config) pairs at 20 / 16 / 12 / 11 / 10 GB per GPU: all rc 0, all results equal to base, hundreds of downgrade lines, OOM reschedules in both arms. **No `memory_refused` occurred in an engine run** | PASS for "completes under pressure"; the refusal path is covered by unit tests only |
+
+### 4.2 Timing table (medians of 8 hot samples, ms)
+
+| q | base ms | all_joins ms | delta | % | filter_joins delta | off delta | results (4 arms) |
+|---|---|---|---|---|---|---|---|
+| 1 | 467.6 | 466.1 | -1.4 | -0.3 | +3.2 | -1.5 | same |
+| 2 | 154.0 | 128.8 | -25.2 | -16.4 | -25.2 | +0.1 | same |
+| 3 | 619.8 | 575.2 | -44.6 | -7.2 | -41.0 | -1.5 | same |
+| 4 | 307.5 | 307.7 | +0.3 | +0.1 | +0.4 | +1.0 | same |
+| 5 | 677.5 | 627.6 | -49.9 | -7.4 | -43.7 | +1.8 | same |
+| 6 | 378.1 | 377.9 | -0.2 | -0.0 | -0.5 | -0.8 | same |
+| 7 | 705.9 | 684.7 | -21.2 | -3.0 | -19.3 | +0.0 | same |
+| 8 | 897.6 | 851.4 | -46.2 | -5.2 | -48.2 | +0.2 | same |
+| 9 | 1414.0 | 1302.3 | -111.7 | -7.9 | +9.7 | +10.2 | same |
+| 10 | 883.6 | 874.0 | -9.6 | -1.1 | -6.8 | -8.8 | same |
+| 11 | 175.2 | 174.2 | -1.0 | -0.6 | +1.0 | +2.5 | same |
+| 12 | 688.6 | 682.2 | -6.4 | -0.9 | -6.8 | -0.2 | same |
+| 13 | 1270.8 | 1264.6 | -6.2 | -0.5 | -2.4 | -4.1 | same |
+| 14 | 691.0 | 647.5 | -43.5 | -6.3 | +0.5 | -4.8 | same |
+| 15 | 530.3 | 530.5 | +0.1 | +0.0 | +0.5 | +1.2 | same |
+| 16 | 301.0 | 284.5 | -16.5 | -5.5 | -18.7 | +5.9 | same |
+| 17 | 497.6 | 496.7 | -0.9 | -0.2 | -0.5 | -0.2 | same |
+| 18 | 1100.0 | 1023.1 | -76.9 | -7.0 | -2.5 | +0.5 | same |
+| 19 | 867.3 | 868.0 | +0.7 | +0.1 | +0.9 | +0.8 | same |
+| 20 | 753.7 | 751.5 | -2.2 | -0.3 | -0.4 | +1.3 | same |
+| 21 | 1118.5 | 1049.4 | -69.1 | -6.2 | -64.0 | -0.9 | same |
+| 22 | 382.0 | 367.1 | -14.9 | -3.9 | -3.0 | -0.0 | same |
+| sum | 14881 | 14335 | -546 | -3.67 | -267 | +3 |  |
+
+Per-query all_joins gains match the prototype's (PROTO_EAGER 6.2: q2 -24, q3 -42..-47, q5 -49, q7 -22, q8 -36..-41, q9 -80..-86,
+q14 -53, q16 -22, q18 -83, q21 -57, q22 -15); q9 is larger here (-112). filter_joins: the joins without a Publication Plan
+(q9, q14, q18, q22, part of q5 / q8 / q10 / q21) account for the 279 ms difference to all_joins.
+
+### 4.3 Activation log, all_joins arm (first process; every hot window identical)
+
+| q | joins activated | of which without a Publication Plan | closed, never waited (evaluations=0) | held | max demand GiB | min headroom GiB |
+|---|---|---|---|---|---|---|
+| 1 | 0 | 0 | 0 | 0 | 0.00 | 0.00 |
+| 2 | 4 | 0 | 1 | 0 | 0.87 | 50.36 |
+| 3 | 2 | 0 | 0 | 0 | 5.71 | 50.42 |
+| 4 | 0 | 0 | 0 | 0 | 0.00 | 0.00 |
+| 5 | 5 | 1 | 0 | 0 | 2.89 | 50.60 |
+| 6 | 0 | 0 | 0 | 0 | 0.00 | 0.00 |
+| 7 | 5 | 0 | 0 | 0 | 2.90 | 49.81 |
+| 8 | 7 | 2 | 0 | 0 | 5.30 | 47.44 |
+| 9 | 5 | 3 | 0 | 0 | 9.72 | 40.65 |
+| 10 | 3 | 1 | 0 | 0 | 0.46 | 50.89 |
+| 11 | 4 | 0 | 0 | 0 | 0.01 | 51.27 |
+| 12 | 1 | 0 | 0 | 0 | 1.44 | 51.09 |
+| 13 | 0 | 0 | 0 | 0 | 0.00 | 0.00 |
+| 14 | 1 | 1 | 0 | 0 | 4.38 | 47.09 |
+| 15 | 2 | 2 | 0 | 0 | 0.00 | 51.24 |
+| 16 | 1 | 0 | 0 | 0 | 3.46 | 50.72 |
+| 17 | 1 | 0 | 1 | 0 | 0.00 | 51.28 |
+| 18 | 3 | 1 | 0 | 0 | 3.14 | 47.09 |
+| 19 | 1 | 0 | 0 | 0 | 0.04 | 51.27 |
+| 20 | 3 | 0 | 1 | 0 | 0.02 | 51.24 |
+| 21 | 5 | 1 | 0 | 0 | 3.81 | 49.10 |
+| 22 | 2 | 1 | 0 | 0 | 0.53 | 50.65 |
+
+Headroom = stop threshold (0.6 x 85.5 GiB = 51.3 GiB) - usage; the tightest activation is q9 (demand 9.7 GiB, headroom 40.7 GiB).
+
+### 4.4 Pressure runs (separate TEST configs `$R/runs/s6/pressure/test_config_<N>g.yaml`; NOT benchmark numbers)
+
+Each config = `specific_config.yaml` with `usage_limit_bytes: <N>GB` instead of `usage_limit_fraction: 0.9` and the Quent
+output directory moved to NVMe. 3 iterations, base then all, one lock hold. Table `out/pressure.md`.
+
+| config | queries | results all = base | `[early_probe]` lines of evaluated joins: total / activated / refused (3 iterations each) | lines of joins that left BUILD_PROBE (evaluations=0) | pressure evidence |
+|---|---|---|---|---|---|
+| 20 GB | 3 5 9 18 21 7 | 6/6 | 75 / 75 / 0 | 0 | monitor downgrade lines 44 - 768 per process; OOM reschedule lines q9 base 2, all 10; q18 base 2, all 0 |
+| 16 GB | 9 18 8 | 3/3 | 42 / 42 / 0 | 3 (q9 j32) | downgrade lines 112 - 841; reschedules q18 base 0, all 6 |
+| 12 GB | 3 | 1/1 | 6 / 6 / 0 | 0 | q3 j15 admitted with demand 5.709 vs headroom 5.842 GiB; downgrade lines 440 / 266 |
+| 11 GB | 3 | 1/1 | 3 / 3 / 0 | 3 (q3 j15) | downgrade lines 478 / 408 |
+| 10 GB | 3 5 12 14 | 4/4 | 24 / 24 / 0 | 3 (q3 j15) | downgrade lines 370 - 1292; q14 603 reschedule lines in both arms |
+
+Reading: with early probe output buffered while the build moves, every query completes with the ordinary downgrade /
+OOM-retry machinery and returns the base's result. Where the build no longer fits, the join leaves BUILD_PROBE at sizing and is
+never a candidate, so the Memory Admission never had to refuse; its closest call is q3 at 12 GB (0.13 GiB to spare).
 
 ## 5. Open items
 
-@@OPEN@@
+1. **Review cycle not done here.** Plan step 12 (reviewer agent: liveness, lock / notification ordering, teardown, memory
+   progress) is the orchestrator's next step; nothing in this branch has been reviewed by another agent.
+2. **G7 is marginal** (q18 +3.9 GiB in one of two processes against a 3.5 GiB bound). The growth is the buffered probe output
+   of q18's join without a Publication Plan, which the design expects; no pressure exists at 19.6 of 85.5 GiB.
+3. **`memory_refused` never happened in an engine run** (benchmark config: tightest headroom 40.7 GiB; TEST configs: the
+   join leaves BUILD_PROBE first). Covered by unit tests (T2, T10) only. Under the 20 GB TEST config q9 took more OOM
+   reschedules with early activation (10 lines vs 2) and still finished faster with the same result: the rule keeps the
+   build's bytes free, it does not make early probe output free of cost under pressure.
+4. **Cross-producer Closure Wake and `channels_pending` never fired** on TPC-H or the shapes (0 held joins). Unit-tested
+   only (T6). The over-approximation D2 (DYNAMIC_FILTER operators as Started Consumers) held no join either.
+5. **Sanitizers not run** (ASan for T11, TSan loop T12). T12 has no dedicated test.
+6. **T15 as a repository test** (small-GPU config under `test/cpp/config`) was not added; pressure was validated with the
+   separate TEST configs above.
+7. **Final tree timing not re-measured**: the measured binary predates two cosmetic edits (comment reflow in
+   `early_probe_activation.hpp`, unused constant in the test). `$R/wt-s6` was rebuilt at the final tree afterwards.
+8. In the shapes runs the two concurrent connections of the `filter` / `off` arms ran with the default mode: the internal
+   setting is per session and `cursor()` opens a new one (32 activations in the `off` arm come from there).
+9. The S6 issue text (#1825) still states the literal Relevant-Producers rule and the subscription wording; the user
+   accepted the three deviations, the issue was not edited. `dynamic-filters-implementation-plan.md` records them.
+10. Combined arm S + X + all_joins is what was measured here (the base already contains the transfer PR): -546 ms on top of it.
+11. pre-commit: clang-format wants to reformat `test/cpp/config/test_config_create.cpp`, which this work does not touch.
 
 ## Checkpoint log (chronological; newest last)
 
