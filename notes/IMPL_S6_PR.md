@@ -6,7 +6,7 @@ verification builds). Run dir `$R/runs/s6`. Status line and authoritative heads:
 
 ## 0. Status and branch heads
 
-**DONE (implementation + gates), not yet reviewed.** 2026-11-28 22:10 UTC.
+**DONE (implementation + gates), not yet reviewed.** 2026-11-28 22:05 UTC.
 
 | Branch | Head | Content |
 |---|---|---|
@@ -309,3 +309,12 @@ never a candidate, so the Memory Admission never had to refuse; its closest call
   measured tree + comment-only header change + removal of one unused test constant. STILL TO DO: point `prod/s6` at
   it, final full build + full unit suite there, pre-commit -a.
 - Running: trace pass (tag lp), shapes (base/all/filter/off done or running; cpu + pinned pending), pressure pr20 / pr10.
+- 22:05 ALL GATES DONE, notes sections 0-5 written. `prod/s6` moved (soft reset in wt-s6, tree unchanged) to the verified
+  split series: head b25915b4; `prod/s6-contract-2570` 9f411000. Full unit suite green on b25915b4 (`$R/logs/s6_make_test.log`).
+  Trace pass (tag lp), shapes (base, all, filter, off, cpu, base_pinned, all_pinned), pressure (pr20, pr16, pr12, pr11, pr10)
+  all finished; tables in `$R/runs/s6/out/`. `$R/wt-s6` rebuilt at b25915b4 (22:03). Nothing of this agent is left running
+  except a one-process sanity run of the final build (label `final_all1`, q9).
+  Housekeeping: a stray fork branch `dfperf/prod/s6-split-verified` (same commit as `dfperf/prod/s6`) was pushed by an
+  earlier backup; local branch `split/s6` (wt-s6-split) = prod/s6. Both can be deleted.
+  NEXT (orchestrator): reviewer agent on `prod/s6-contract-2570..prod/s6` and on the two contract commits; move C1 / C2
+  into #2570; decide on open items 2, 3, 5 of section 5.
