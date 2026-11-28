@@ -68,3 +68,17 @@ Developer (all vs base binary) on the same 6: -49.9 -21.2 -46.2 -111.7 -76.9 -69
   nonterminal_reads total 182, terminal_reads total 652, filters 80; per-channel sequence identical position by position (0 diffs).
   => Early Probe Activation added no pre-Terminal Consumer read on any shape. (Baseline has 2 pre-Terminal reads per channel at preparation; 10 channels have 4+ in BOTH arms.)
 - TPC-H p2_roff / p2_rall (q2 3 5 7 8 9 18 21) running.
+
+## Checkpoint 7 (23:58): ordering probe v2 on TPC-H DONE (review binary, benchmark config, 3 iterations per process, roff then rall in one lock hold; dirs $R/runs/s6r/p2_{roff,rall})
+| q | channels | filters | nonterminal reads off / all | terminal reads off / all | activations (all) |
+|---|---|---|---|---|---|
+| 2 | 15 | 13 | 58 / 58 | 31 / 31 | 12 |
+| 3 | 6 | 6 | 168 / 168 | 312 / 312 | 6 |
+| 5 | 12 | 12 | 180 / 180 | 315 / 315 | 15 |
+| 7 | 12 | 15 | 201 / 201 | 342 / 342 | 15 |
+| 8 | 12 | 12 | 201 / 201 | 351 / 351 | 21 |
+| 9 | 6 | 9 | 210 / 210 | 258 / 244 | 15 |
+| 18 | 6 | 6 | 117 / 117 | 210 / 210 | 9 |
+| 21 | 9 | 9 | 210 / 210 | 378 / 378 | 15 |
+Pre-Terminal reads are identical in both arms on every query: the reads before Terminal are the same ones the base makes (preparation / pinned-scan planning); early activation adds none.
+Remaining: agent A (sanitizers; TSan + ASan clean so far, LSan positive control in progress), agent B (memory pressure table).
