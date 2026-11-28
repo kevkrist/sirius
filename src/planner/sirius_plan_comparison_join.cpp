@@ -99,6 +99,7 @@ duckdb::unique_ptr<sirius::op::sirius_physical_hash_join> make_hash_join(
   join->mark_join_build_switch_ratio   = params.mark_join_build_switch_ratio;
   join->runtime_distinct_build_probe   = params.enable_runtime_distinct_build_probe;
   join->max_build_probe_resident_bytes = params.max_build_probe_resident_bytes;
+  join->early_probe                    = params.early_probe;
   return join;
 }
 
@@ -730,7 +731,7 @@ sirius_physical_plan_generator::plan_comparison_join(duckdb::LogicalComparisonJo
     // Prefer scan binding; each key uses one route.
     std::vector<sirius::op::dynamic_filter_publish_plan::probe_target> targets;
     std::size_t scan_target_count = 0;
-    bool const discovery_runs = build_evidence && !gpu_spaces.empty() && !host_spaces.empty();
+    bool const discovery_runs     = build_evidence && !gpu_spaces.empty() && !host_spaces.empty();
     if (discovery_runs) {
       bool const scan_bind_armed = probe_filter_join_type_admissible(op.join_type);
       std::unordered_map<sirius::op::sirius_physical_operator const*, std::size_t> target_by_scan;
@@ -897,17 +898,17 @@ sirius_physical_plan_generator::plan_comparison_join(duckdb::LogicalComparisonJo
        .decode_membership_cap =
          op_params.enable_fused_scan_filter ? op_params.fused_scan.max_membership_sources : 0}};
 
-    auto join = make_hash_join(op,
+    auto join                   = make_hash_join(op,
                                std::move(left),
                                std::move(right),
                                std::move(conditions),
                                op.join_type,
                                op_params,
-                               {.left_projection_map       = std::move(left_projection_map),
-                                .right_projection_map      = std::move(right_projection_map),
-                                .delim_types               = sirius::from_duckdb_vec(op.mark_types),
-                                .dynamic_filter_plan       = std::move(filter_plan),
-                                .dynamic_filter_stats_sink = stats});
+                                                 {.left_projection_map       = std::move(left_projection_map),
+                                                  .right_projection_map      = std::move(right_projection_map),
+                                                  .delim_types               = sirius::from_duckdb_vec(op.mark_types),
+                                                  .dynamic_filter_plan       = std::move(filter_plan),
+                                                  .dynamic_filter_stats_sink = stats});
     auto& hj                    = *join;
     hj.dynamic_filter_signature = sirius::op::dynamic_filter_join_signature(
       duckdb::JoinTypeToString(op.join_type), condition_spellings);

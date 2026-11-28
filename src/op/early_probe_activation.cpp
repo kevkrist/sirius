@@ -20,12 +20,14 @@
 #include "op/dynamic_filter/dynamic_filter_publisher.hpp"
 #include "op/dynamic_filter/dynamic_filter_stats.hpp"
 #include "op/dynamic_filter/sirius_dynamic_filter.hpp"
+#include "op/dynamic_filter/sirius_physical_build_filter.hpp"
 #include "op/partition_placement.hpp"
 #include "op/scan/dynamic_filter_merge.hpp"
 #include "op/scan/sirius_gpu_scan_operator.hpp"
 #include "op/scan/sirius_physical_dynamic_filter.hpp"
 #include "op/sirius_physical_hash_join.hpp"
 #include "op/sirius_physical_operator.hpp"
+#include "op/sirius_physical_partition.hpp"
 #include "pipeline/sirius_pipeline.hpp"
 
 #include <cucascade/data/data_batch.hpp>
@@ -257,6 +259,60 @@ void early_probe_activation::leave_armed(state next) noexcept
       to_gib(_measured.max_demand_bytes),
       to_gib(_measured.min_headroom_bytes));
   });
+}
+
+void wire_early_probe_activation(
+  std::span<std::shared_ptr<pipeline::sirius_pipeline> const> pipelines,
+  std::span<early_probe_activation::admission_space const> spaces,
+  dynamic_filter_stats* stats)
+{
+  // A Construction Site: finalizing `site` leaves `session` Terminal.
+  struct construction_site {
+    dynamic_filter_publication_session const* session;
+    sirius_physical_operator* site;
+  };
+  std::vector<sirius_physical_hash_join*> joins;
+  std::vector<construction_site> sites;
+  std::unordered_set<sirius_physical_operator const*> seen;
+  for (auto const& pipeline : pipelines) {
+    if (!pipeline) { continue; }
+    for (auto const& member : pipeline->get_operators()) {
+      auto& op = member.get();
+      if (!seen.insert(&op).second) { continue; }
+      if (op.type == SiriusPhysicalOperatorType::HASH_JOIN) {
+        auto& join = op.Cast<sirius_physical_hash_join>();
+        joins.push_back(&join);
+        if (auto* build = join.build_partition()) {
+          sites.push_back({&join.dynamic_filter_session(), build});
+        }
+      } else if (op.type == SiriusPhysicalOperatorType::BUILD_FILTER) {
+        auto& stage = op.Cast<sirius_physical_build_filter>();
+        sites.push_back({&stage.session(), &stage});
+      }
+    }
+  }
+
+  for (auto* join : joins) {
+    if (!join->bind_early_probe(spaces, stats)) { continue; }
+    join->build_partition()->request_on_pipeline_close(*join);
+    // A Started Consumer's Channel becomes Terminal when its last Producer does, which is no
+    // later than the pipeline of that Producer's Construction Site finishing.
+    auto const started = join->early_probe_state().started();
+    for (auto* producer : joins) {
+      if (producer == join) { continue; }
+      auto const& session = producer->dynamic_filter_session();
+      auto const publishes_to_started =
+        std::ranges::any_of(session.plan().probe_targets(), [&](auto const& target) {
+          return std::ranges::any_of(started, [&](started_consumer const& consumer) {
+            return consumer.channel.get() == target.filter_set.get();
+          });
+        });
+      if (!publishes_to_started) { continue; }
+      for (auto const& site : sites) {
+        if (site.session == &session) { site.site->request_on_pipeline_close(*join); }
+      }
+    }
+  }
 }
 
 }  // namespace sirius::op

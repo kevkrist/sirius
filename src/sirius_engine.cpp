@@ -21,6 +21,7 @@
 #include "duckdb/main/settings.hpp"
 #include "duckdb/parallel/thread_context.hpp"
 #include "log/logging.hpp"
+#include "op/early_probe_activation.hpp"
 #include "op/scan/gpu_ingestible.hpp"
 #include "op/scan/sirius_gpu_scan_operator.hpp"
 #include "op/sirius_physical_cte.hpp"
@@ -245,6 +246,41 @@ void sirius_engine::initialize(duckdb::unique_ptr<op::sirius_physical_operator> 
   initialize_internal(*sirius_owned_plan);
 }
 
+namespace {
+
+/// The query's GPUs as the Memory Admission of Early Probe Activation reads them: each GPU's memory
+/// space with its capacity and the usage at which its spilling stops, from the space's own
+/// configuration (cuCascade exposes neither). A GPU
+/// without a configured space is left out, which keeps every join on Ordinary Probe Activation
+/// only if no GPU remains.
+[[nodiscard]] std::vector<op::early_probe_activation::admission_space> early_probe_admission_spaces(
+  memory::sirius_memory_reservation_manager const& memory_manager,
+  sirius_config const& config,
+  std::span<int const> active_gpu_ids)
+{
+  std::vector<op::early_probe_activation::admission_space> spaces;
+  spaces.reserve(active_gpu_ids.size());
+  for (auto const* space :
+       memory_manager.get_memory_spaces_for_tier(cucascade::memory::Tier::GPU)) {
+    if (space == nullptr ||
+        std::ranges::find(active_gpu_ids, space->get_device_id()) == active_gpu_ids.end()) {
+      continue;
+    }
+    for (auto const& configured : config.get_memory_space_configs()) {
+      auto const* gpu = std::get_if<cucascade::memory::gpu_memory_space_config>(&configured);
+      if (gpu != nullptr && gpu->device_id == space->get_device_id()) {
+        spaces.push_back({.space                = space,
+                          .capacity_bytes       = gpu->memory_capacity,
+                          .stop_threshold_bytes = gpu->downgrade_stop_threshold()});
+        break;
+      }
+    }
+  }
+  return spaces;
+}
+
+}  // namespace
+
 void sirius_engine::execute()
 {
   nvtx_scoped_range nvtx_range{"sirius::query"};
@@ -287,6 +323,13 @@ void sirius_engine::execute()
                                           .query_id  = query_id_,
                                         },
                                         [&client = context] { return client.IsInterrupted(); });
+      // Early Probe Activation reads each operator's ports and pipeline, which exist from here on.
+      op::wire_early_probe_activation(
+        query_->get_pipelines(),
+        early_probe_admission_spaces(sirius_ctx->get_memory_manager(),
+                                     sirius_ctx->get_config(),
+                                     sirius_ctx->get_task_creator().get_active_gpu_ids(query_id_)),
+        &sirius_ctx->get_dynamic_filter_stats());
       sirius_ctx->get_task_scheduler().start_query(*query_);
       sirius_ctx->get_scan_manager().start_preparation(query_id_);
     });
