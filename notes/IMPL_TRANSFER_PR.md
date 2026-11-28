@@ -1,5 +1,13 @@
 # IMPL_TRANSFER_PR: production implementation of the transfer PR [xfer-PR]
 
+> **AUTHORITATIVE STATE (2026-11-28 17:15 UTC; supersedes branch names / heads further down).** Base = origin/main `f1595eb3`.
+> - Transfer PR (standalone, 6 commits): **`prod/xfer-main` `8c99539f`**. Built, 649 + 25 unit cases, pre-commit clean, measured (6.1).
+> - Stack rebased over it: **`prod/stack-2569-on-xfer` `91dbc27f`** (743 + 25 cases), **`prod/stack-2570-on-xfer` `67aeb069`** (767 + 24 cases), measured (6.2).
+> - Control (stack on main, no transfer): `prod/ctl-stack-2569-on-main` `7abf43af`, `prod/ctl-stack-2570-on-main` `61d61249`.
+> - Result: standalone on main **-258 ms on the 10 queries measured** (q21 -187, q7 -35, q10 -20, q4 -14; rest 0); end state **-194 ms (-1.65%) on the
+>   17 DF queries**; 22 queries result-identical in all four arms. Sections 1-4 describe the code (written on the old stack base `prod/xfer`,
+>   same modules on main); section 5 = rebase recipe; section 6 = measurements; section 7 = open items.
+
 Branch `prod/xfer` (from `pr2570` ae939824), worktree `$R/wt-prod-xfer`. Design: DESIGN_TRANSFER_PR.md (amended by step 0).
 Build: `$R/tmp/xfer_build.sh` (flock + pixi run make, log `$R/logs/build_prod_xfer.log`).
 
@@ -125,6 +133,7 @@ retires partials).
 - Rebase replay (conflict list): $R/notes/xfer_rebase/replay_rebase.sh + replay.log.
 - Run dir $R/runs/xfer_fin (bin/abba_q.sh, one_query.sh, table.py as in runs/xfer_main). DF queries: 2 3 4 5 7 8 9 10 11 12 16 17 18 19 20 21 22; non-DF 1 6 13 14 15.
 - NEXT: builds A-D, unit gates on B and D (+ 2569 head), pre-commit on B, measurement (a) B vs A, (b) D vs C, 22-query identity, tables below.
+- 17:15 ALL DONE: sections 5-7 written; nothing left running. Worktrees wt-main / wt-xfer / wt-ctl / wt-stack / wt-s2569 kept (built).
 
 ## 5. Rebasing the construction stack (#2569, #2570) over the transfer PR -- reproducible recipe (2026-11-28)
 
@@ -219,3 +228,66 @@ Protocol: fresh process per query, 6 iterations (1 warm + 5 hot, first hot dropp
 | 21 | 8/8 | 1137.6 | 1113.6 | -24.0 | 1138 1134 / 1114 1114 | 27 / 25 | same |
 | 22 | 8/8 | 386.8 | 382.3 | -4.4 | 387 387 / 382 382 | 1 / 2 | same |
 | sum | | 11733 | 11539 | -194 | | | |
+
+### 6.1 addendum (belongs to 6.1): q4, q20 and the finish lines of the standalone PR
+
+Added after the block (same session, same protocol): q4 and q20, the two other queries whose joins use the accumulated finish on main.
+
+| q | n A/B | A | B | B-A | process medians A / B | spread A / B | result |
+| 4 | 8/8 | 321.8 | 308.1 | -13.7 | 322 322 / 308 308 | 3 / 3 | same |
+| 20 | 8/8 | 749.9 | 751.6 | +1.7 | 751 749 / 750 752 | 53 / 54 | same |
+| sum | | 7604 | 7345 | -258 | | | |
+
+Sum over the 10 queries: 7604 -> 7345 ms, **-258 ms**. q21 main arm: one hot iteration of 3.4 s in process 1 (spread 2039 ms); medians unaffected.
+Why only q21 / q7 / q10 / q4 move on main: with the given config only 6 queries reach the accumulated finish on main (multi-partition builds;
+everything else is the one-shot construction, which #2570 replaces). DEBUG pass (`id_*`, hot iteration; main logs no time, only the transport):
+
+| q | arrays, MiB per GPU | main | prod/xfer-main: finish ms (ms/GiB), route | query delta |
+|---|---|---|---|---|
+| 21 | 1393.9 | HOST staging, 3 sources | 75.3 (55); 2 islands, 2 inputs through the host, CPU OR 31.0 ms, waits 15.6 ms | -187.0 |
+| 7 | 278.3 + 22.9 | HOST staging, 3 / 0 sources | 14.8 (55) + 1.0 (45) | -35.3 |
+| 10 | 109.4 + 84.9 | HOST staging, 3 + 3 sources | 6.1 (57) + 4.8 (58) | -20.0 |
+| 4 | 109.4 | HOST staging, 3 sources | 6.8 (63) | -13.7 |
+| 2 | 1.2 | HOST staging | 0.4 | -0.8 |
+| 20 | 0.8 | HOST staging, 0 sources | 0.1 | +1.7 (noise) |
+| 3 5 6 8 9 11-19 22 1 | no accumulated finish on main | - | - | q3 -1.9, q8 +0.5, q9 -2.1, q6 +0.4 |
+
+Implied old loop cost: q21 187 + 75 = 262 ms for 1.36 GiB = 193 ms/GiB (prototype: 192 -> 55). Finish speed 55-63 ms/GiB = the prototype's numbers.
+The standalone PR text can claim: q21 -13%, q7 -4.8%, q10 -2.2%, q4 -4.3%; nothing else changes until #2570 routes every build through the accumulated finish.
+
+### 6.2 addendum: finish lines of the end state (stack arm, DEBUG pass, hot iteration)
+
+17 publications cross the host in the 17 DF queries: 1620 MiB per GPU in total, finished in 96.7 ms (61 ms/GiB); the control arm stages the same
+arrays through the old HOST loop (same bytes, same joins; it logs no time). Largest: q3 280.5 MiB 20.1 ms, q7 278.3 MiB 14.4 ms, q9 165.9 MiB (2 keys)
+10.1 ms, q21 132.9 MiB 8.5 ms, q4 / q10 109.4 MiB 6.9 / 6.1 ms. No publication degraded (0 of 50 `united` lines in both transfer arms), no fallback line.
+Expectation check: prototype pair said about -190 ms net of the shadow rule (shadow + transfer -549 vs shadow alone -363); measured **-194 ms**. PASS.
+q21 moves only -24 ms here because the shadow rule already removed its 1.39 GiB filter (132.9 MiB left); that is the overlap.
+q18 +9.3 ms: inside the noise band (3% = 33 ms; process medians 1099 1094 / 1101 1113), q18 has no accumulated finish in either arm -> not an effect of this change.
+
+### 6.3 Result identity
+
+`bin/identity.py`: md5 of `result.txt` of every process of blocks a1, b1, id (q11 lines sorted): 22 / 22 queries identical between main and prod/xfer-main,
+22 / 22 between control stack and stack-on-transfer, and identical across all four arms. All processes rc=0.
+
+### 6.4 Gates (this session, rebased heads)
+
+| Branch (worktree) | `sirius_unittest` (DF tag set; it includes the `[dynamic_filter]...[multi_gpu]` cases, 46 in the stack's sources; 4 GPUs) | `sirius_cuda_fault_test "[cuda_status_fault]~[.]"` | other |
+|---|---|---|---|
+| prod/xfer-main 8c99539f (wt-xfer) | 649 cases, 118442 assertions, pass | 25 cases pass | `pre-commit run --from-ref origin/main --to-ref HEAD` clean; full `pixi run make` rc=0 |
+| prod/stack-2569-on-xfer 91dbc27f (wt-s2569) | 743 cases, 207567 assertions, pass | 25 cases pass | full make rc=0 |
+| prod/stack-2570-on-xfer 67aeb069 (wt-stack) | 767 cases, 212827 assertions, pass | 24 cases pass | full make rc=0 |
+
+Tag sets: main-based `"[dynamic_filter]~[cuda_status_fault]~[.],[device_transfer],[publisher],[physical_partition],[build_filter],[in_task_publication],[pool_peer_access],[peer_islands],[host_or],[union_plan]"`;
+stack-based the same plus `[construction_plan]`. Commands: `$R/tmp/wt_test.sh <worktree> <binary> <tags>`; results `$R/logs/tests.txt`.
+Not run: the whole unit suite (`make test`), sanitizers, per-commit builds of the rebased stack, pre-commit on the stack branches.
+
+## 7. Open items
+
+1. Reviewer pass on `prod/xfer-main` (architect -> developer -> reviewer rule): not done.
+2. Rebased stack history: F1 / F2 are separate commits to fold (section 5); intermediate commits are not built one by one. Rows 2-8 of the conflict
+   table describe the resolutions as recorded by the previous developer's log; the trees were verified by replay, the prose was not re-derived from the diffs.
+3. Deviations 1-11 of section 2 stand unchanged; nothing was added to the production code in the finishing session (rebase + measurement only).
+4. Required reading (AgentDocs books, Core Guidelines) was not re-read in the finishing session either (no new production code written).
+5. Whole unit suite and sanitizer runs before the PR is opened; PR text numbers = section 6.1.
+6. Coverage stays this 4-GPU box (islands {0,1},{2,3}); full-P2P and no-P2P machines are covered by unit tests with divided / forced groupings only.
+7. `runs/xfer_main` (earlier session) contains no valid measurement (CLI error, rc=2 everywhere); ignore it.

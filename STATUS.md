@@ -7,8 +7,8 @@ Baseline (11-18 reference): base 15225 ms, tip (#2570) 15372 ms (15290-15320 in 
 | Piece | Bucket | State | Suite gain vs tip (verified) |
 |---|---|---|---|
 | Shadow rule (`prod/shadow-2569` 8e049ef7, `prod/shadow-2570` cd89bbc8) | #2569 + #2570 | reviewed production code, fixes done; awaits user decision to apply to the PRs | -343 ms (-2.2%); q21 -306, q8 -35 |
-| Transfer: D2D inside pairs + host hop (`proto/xfer-d2d` b7d0eb81, `pipe`) - USER'S LEAD | transfer PR | prototype verified; production design `notes/DESIGN_TRANSFER_PR.md`; no production code | -370..-410 ms (-2.4..-2.7%) |
-| Transfer: all-host pipeline, CPU OR (`proto/xfer-host` 699b3dd8, `auto`) | transfer PR (cross-pair leg = no-P2P fallback) | prototype verified | -394 ms (-2.6%) |
+| Transfer PR, production: islands (P2P merge) + pinned-host stage with CPU OR + P2P fan-out; standalone on main f1595eb3 (`prod/xfer-main` 8c99539f; stack over it `prod/stack-2569-on-xfer` 91dbc27f, `prod/stack-2570-on-xfer` 67aeb069; control `prod/ctl-stack-25{69,70}-on-main` 7abf43af / 61d61249) | transfer PR (lands first) | production code built, unit gates green (649+25 / 743+25 / 767+24), pre-commit clean, MEASURED 2026-11-28 (`notes/IMPL_TRANSFER_PR.md` sections 5-7); reviewer pass NOT done | standalone on main: -258 ms on 10 queries (q21 -187, q7 -35, q10 -20, q4 -14; others 0: one-shot on main); end state vs #2570+shadow on main: **-194 ms (-1.65%) on the 17 DF queries**; 22 q identical; finish 55-63 ms/GiB (old loop 193) |
+| Transfer prototypes (`proto/xfer-d2d` b7d0eb81, `proto/xfer-host` 699b3dd8, `proto/xfer-compose` bfbf2a67) | superseded by the production row above | prototype verified; step 0 decided CPU OR between islands | -370..-410 ms vs old tip (before the shadow rule; overlap ~210 ms) |
 | Eager scans, every join + gate 2 (`proto/eager-opt2` fdd2caec, "f1"); filter joins only (`proto/eager-probe` f05cfd12) | S6 PR | prototype verified (`notes/VERIFY_PROTO_EAGER.md`); design text only (PROTO_EAGER 6.8); admission / re-evaluation / notification outside locks unbuilt | -497..-512 ms (-3.3%); filter joins only -288..-324 |
 | Combined shadow + xfer-d2d + eager (filter joins only) (`proto/combined` c5aa5bdf, measurement branch) | all | measured + verified (`notes/COMBINED.md` section 10) | **-786 ms (-5.1%)** (author -830); = base - 639 ms (-4.2%); DF on/off ~1.14x |
 
@@ -24,13 +24,13 @@ One line each in DECISION.md section 3.
 2. TPC-H results never validated against DuckDB CPU (only identical to tip).
 3. ncu permission denied for agents.
 4. Hooks disabled in `/home/ubuntu/sirius/.claude/settings.local.json` (`disableAllHooks: true`).
-5. Transfer design Q3, Q5, Q7, Q9 unanswered. S6 scope: joins without a filter, gate 2 vs issue text, throttle.
+5. Transfer design Q3/Q5/Q7/Q9: decided (architect's recommendations). S6 scope: joins without a filter, gate 2 vs issue text, throttle.
 6. Landing order: #2570 alone is 1.0% slower than base.
 
 ## Next steps (DECISION.md 5)
 1. Collect the hybrid one-shot verification.
-2. Transfer step 0: spike `proto/xfer-compose`, decides CPU OR vs GPU OR between islands (Q1).
-3. Transfer PR production code: developer -> reviewer (`notes/IMPL_TRANSFER_PR.md`).
+2. Transfer step 0: DONE (CPU OR between islands).
+3. Transfer PR: production code + rebased stack + measurements DONE (`notes/IMPL_TRANSFER_PR.md`); NEXT reviewer pass on `prod/xfer-main`, whole unit suite + sanitizers, then the user redoes the stack rebase on the real PR branches (recipe: section 5).
 4. S6: architect document, then developer -> reviewer; add the "PARTITION finalize => session Terminal" contract to #2570.
 5. Measure combined with the every-join eager shape; repeat with production branches.
 6. Shadow rule: sanitizer + per-commit builds; apply when the user says so.
