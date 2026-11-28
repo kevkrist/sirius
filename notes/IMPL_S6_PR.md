@@ -24,3 +24,14 @@ Status: IN PROGRESS. Sections below are filled as the work proceeds; the checkpo
   `sirius_test_early_probe_activation` (off|filter_joins|all_joins) -> `operator_params::early_probe`, 2 stats counters,
   tests `test/cpp/operator/test_early_probe_activation.cpp`, `test/cpp/pipeline/test_pipeline_closure_wake.cpp`.
   Next: get it compiling + green, split into the plan's commits, then gates.
+- 18:05 engine works: q3 smoke, both joins `activated verdict=open evaluations=1`, demand 0.3 / 5.7 GiB, headroom 51.1 GiB.
+  Unit: `[early_probe],[closure_wake]` 18 cases green. Fixes on the way: (1) operators learn their pipeline only in
+  `planner::query` construction, so `wire_early_probe_activation` is called in `sirius_engine` between `create_query`
+  and `start_query` (not in `initialize_internal`); (2) `memory_space::get_max_memory()` is the reservation limit, not
+  the capacity: usage = configured capacity - available (capacity + stop threshold both from the Sirius config).
+  Everything is in ONE wip commit on `prod/s6` (to be split into the per-step commits at the end; final tree must stay
+  byte-identical to the measured build). Default mode already `all_joins` (final). Run scripts: `$R/runs/s6/bin/`
+  (`one_query.sh <label> <arm> <q> <iters>`, arms base|all|filter|off|allset; `session.sh`; `table.py`; `g3.py`;
+  `shapes.sh` / `shapes.py` / `shapes_cmp.py`). Test config for pressure: `$R/runs/s6/pressure/test_config_20g.yaml`.
+  Next: gate session (4 arms, palindromic order, per query one lock hold), then G5 trace pass, G7, G8, pressure, full
+  unit suite, history split.
