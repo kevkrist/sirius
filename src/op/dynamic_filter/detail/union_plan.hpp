@@ -106,12 +106,6 @@ struct union_plan {
    * chunk when there are several inputs. Zero without a host stage.
    */
   [[nodiscard]] std::size_t host_slots() const noexcept;
-
-  /// Device scratch chunk slots the leader of @p entry holds per chunk in flight
-  [[nodiscard]] static std::size_t merge_slots(island const& entry) noexcept
-  {
-    return entry.sources.size();
-  }
 };
 
 }  // namespace sirius::op::detail

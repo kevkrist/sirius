@@ -117,7 +117,6 @@ std::size_t violations(plan_case const& input, union_plan const& plan)
       expect(member != entry.leader);
       expect(is_source == input.contributed[member]);
     }
-    expect(union_plan::merge_slots(entry) == entry.sources.size());
   }
   for (std::size_t member = 0; member < max_members; ++member) {
     expect(seen[member] == (member < input.members ? 1 : 0));
@@ -215,13 +214,13 @@ TEST_CASE("union_plan sizes the workspace of the measured machine shapes",
   auto plan = union_plan::make(pairs, all, 0);
   CHECK(plan.inputs() == 2);
   CHECK(plan.host_slots() == 3);
-  CHECK(union_plan::merge_slots(plan.islands[0]) == 1);
-  CHECK(union_plan::merge_slots(plan.islands[1]) == 1);
+  CHECK(plan.islands[0].sources.size() == 1);
+  CHECK(plan.islands[1].sources.size() == 1);
 
   plan = union_plan::make(pairs, root_only, 0);
   CHECK(plan.inputs() == 1);
   CHECK(plan.host_slots() == 1);
-  CHECK(union_plan::merge_slots(plan.islands[0]) == 0);
+  CHECK(plan.islands[0].sources.size() == 0);
   CHECK_FALSE(plan.uploads(plan.islands[0]));
   CHECK(plan.uploads(plan.islands[1]));
 
@@ -232,6 +231,6 @@ TEST_CASE("union_plan sizes the workspace of the measured machine shapes",
   plan = union_plan::make(full, all, 2);
   CHECK_FALSE(plan.crosses_host());
   CHECK(plan.host_slots() == 0);
-  CHECK(union_plan::merge_slots(plan.islands[0]) == 3);
+  CHECK(plan.islands[0].sources.size() == 3);
   CHECK(plan.islands[0].leader == 2);
 }
