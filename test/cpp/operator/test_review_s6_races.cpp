@@ -964,3 +964,18 @@ TEST_CASE(
   CHECK(wired.join().early_probe_state().armed());
   CHECK(wired.asked_producer() == wired.probe_concat);
 }
+
+// Positive control for the leak-enabled ASan run: hidden, and expected to be reported by LSan.
+TEST_CASE("review S6 control: a deliberate leak is reported by LeakSanitizer",
+          "[.][review_s6_leak_control]")
+{
+  struct node {
+    std::shared_ptr<node> next;
+    std::array<char, 4096> payload{};
+  };
+  auto first   = std::make_shared<node>();
+  auto second  = std::make_shared<node>();
+  first->next  = second;
+  second->next = first;  // A shared_ptr cycle, the shape the review looked for.
+  SUCCEED();
+}
