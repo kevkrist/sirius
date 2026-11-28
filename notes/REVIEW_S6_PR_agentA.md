@@ -21,3 +21,5 @@ Build: `$R/runs/s6r/bin/sbuild.sh clang-tsan|clang-asan` (flock machine.lock, BU
 - agentA run tsan '[review_s6]' rc=0 23:43:02 log=/opt/dlami/nvme/dfperf/runs/s6r/logs/tsan_review_s6.log reports=1
 - agentA run tsan '[early_probe],[closure_wake],[dynamic_filter][channel_lifecycle],[dynamic_filter][publication_lifecycle]' rc=0 23:45:31 log=/opt/dlami/nvme/dfperf/runs/s6r/logs/tsan_existing_s6.log reports=0
 - agentA run asan '[early_probe],[closure_wake],[dynamic_filter][channel_lifecycle],[dynamic_filter][publication_lifecycle],[review_s6]' rc=0 23:47:59 log=/opt/dlami/nvme/dfperf/runs/s6r/logs/asan_all_s6.log reports=0
+- agentA run lsan '[early_probe],[closure_wake],[dynamic_filter][channel_lifecycle],[dynamic_filter][publication_lifecycle],[review_s6]' rc=0 23:50:07 log=/opt/dlami/nvme/dfperf/runs/s6r/logs/lsan_all_s6.log reports=0
+- agentA build clang-asan rc=0 23:52:09 head=5634c746 log=/opt/dlami/nvme/dfperf/runs/s6r/logs/build_clang-asan.log
