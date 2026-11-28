@@ -15,17 +15,14 @@
  */
 
 #include "dynamic_filter_accumulation_test_utils.hpp"
-#include "memory/peer_islands.hpp"
 #include "op/dynamic_filter/bloom_sizing.hpp"
 #include "op/dynamic_filter/detail/accumulated_bloom_builder.hpp"
-#include "op/dynamic_filter/detail/union_plan.hpp"
 #include "op/dynamic_filter/detail/union_transfer.hpp"
 #include "op/dynamic_filter/dynamic_filter_replica_reservation.hpp"
+#include "unite_test_utils.hpp"
 
 #include <rmm/cuda_device.hpp>
 #include <rmm/cuda_stream.hpp>
-
-#include <cuda/utility>
 
 #include <catch.hpp>
 #include <cucascade/memory/fixed_size_host_memory_resource.hpp>
@@ -45,18 +42,9 @@
 namespace {
 namespace acc      = sirius::test::accumulation;
 namespace op       = sirius::op;
+namespace ut       = sirius::test::unite;
 using builder_type = op::detail::accumulated_bloom_builder;
 using route        = builder_type::publication_route;
-
-/// The islands of the fixture's GPUs as the builder finds them.
-std::vector<std::uint8_t> real_islands(acc::fixture const& fixture)
-{
-  std::vector<cucascade::memory::memory_space const*> spaces;
-  for (auto const& space : fixture.spaces) {
-    spaces.push_back(&space.get_gpu_space());
-  }
-  return sirius::memory::peer_islands(spaces);
-}
 
 /// `islands` with every member of the islands selected by `divide` moved to an island of its own.
 template <class Divide>
@@ -72,7 +60,7 @@ std::vector<std::uint8_t> divided(std::vector<std::uint8_t> islands, Divide&& di
 /// The groupings one fixture is published with: the real one and three divisions of it.
 std::vector<std::vector<std::uint8_t>> topologies(acc::fixture const& fixture, std::size_t root)
 {
-  auto const real = real_islands(fixture);
+  auto const real = ut::real_islands(fixture);
   auto const home = real[root];
   std::vector<std::vector<std::uint8_t>> result{
     real,
@@ -82,15 +70,6 @@ std::vector<std::vector<std::uint8_t>> topologies(acc::fixture const& fixture, s
   std::ranges::sort(result);
   result.erase(std::ranges::unique(result).begin(), result.end());
   return result;
-}
-
-std::string describe(std::span<std::uint8_t const> islands)
-{
-  std::string text;
-  for (auto const island : islands) {
-    text += std::to_string(island);
-  }
-  return text;
 }
 
 /// The geometry of `keys` arrays of exactly `blocks` Bloom blocks each; mirrors
@@ -116,36 +95,25 @@ builder_type make_builder(acc::fixture const& fixture, std::span<std::size_t con
   return acc::make_builder(fixture, geometry_of(blocks[0], blocks.size()), blocks.size());
 }
 
-/// What `unite` must report for a publication, from the plan's roles and the array shapes.
-struct expected_workspace {
-  std::vector<std::size_t> device_scratch_bytes;
-  std::size_t host_window_bytes;
-  route how;
-};
-
-expected_workspace expect_workspace(std::span<std::uint8_t const> islands,
-                                    std::span<bool const> contributed,
-                                    std::size_t root,
-                                    std::span<std::size_t const> blocks,
-                                    std::size_t host_block)
+/// What `unite` must report for a publication of `blocks.size()` arrays under one grouping.
+ut::expected_workspace expect_workspace(std::span<std::uint8_t const> islands,
+                                        unsigned mask,
+                                        std::size_t root,
+                                        std::span<std::size_t const> blocks,
+                                        std::size_t host_block)
 {
-  auto const geometry  = geometry_of(blocks[0], blocks.size());
-  auto const chunks    = blocks.size() * geometry.chunks_per_key();
-  auto const slot      = geometry.chunk_bytes;
-  auto const plan      = op::detail::union_plan::make(islands, contributed, root);
-  auto const in_flight = std::min<std::size_t>(2, chunks);
-  expected_workspace expected{std::vector<std::size_t>(islands.size(), 0), 0, route::NONE};
-  if (plan.moves_nothing()) { return expected; }
-  bool peer = false;
-  for (auto const& island : plan.islands) {
-    peer                                         = peer || !island.others.empty();
-    expected.device_scratch_bytes[island.leader] = op::detail::tracked_replica_allocation_bytes(
-      in_flight * op::detail::union_plan::merge_slots(island) * slot);
-  }
-  expected.host_window_bytes =
-    in_flight * plan.host_slots() * ::cuda::ceil_div(slot, host_block) * host_block;
-  expected.how = !plan.crosses_host() ? route::PEER : peer ? route::PEER_AND_HOST : route::HOST;
-  return expected;
+  auto const geometry = geometry_of(blocks[0], blocks.size());
+  std::vector<op::detail::union_shape> const shapes(
+    blocks.size(), op::detail::union_shape{geometry.raw_bytes, geometry.chunk_bytes});
+  return ut::expect_workspace(islands, mask, root, shapes, host_block);
+}
+
+/// The route a publication with workspace `expected` took.
+route route_of(ut::expected_workspace const& expected)
+{
+  if (!expected.moves) { return route::NONE; }
+  if (expected.islands == 1) { return route::PEER; }
+  return expected.peer_copies ? route::PEER_AND_HOST : route::HOST;
 }
 
 /// Adds one batch of distinct rows on every GPU whose bit is set in `mask`.
@@ -172,7 +140,7 @@ void publish_and_check(acc::fixture const& fixture,
                        bool inline_or)
 {
   auto const devices = fixture.spaces.size();
-  CAPTURE(devices, describe(islands), mask, root, inline_or, blocks.size(), blocks[0]);
+  CAPTURE(devices, ut::describe(islands), mask, root, inline_or, blocks.size(), blocks[0]);
   auto builder        = make_builder(fixture, blocks);
   auto const batches  = contribute(builder, fixture, mask);
   auto const expected = acc::partial_union(builder, blocks.size(), devices);
@@ -182,12 +150,7 @@ void publish_and_check(acc::fixture const& fixture,
   REQUIRE(host);
   auto const host_before = host->get_total_allocated_bytes();
   auto const baseline    = fixture.allocated_bytes();
-  auto const contributed = std::make_unique<bool[]>(devices);
-  for (std::size_t device = 0; device < devices; ++device) {
-    contributed[device] = (mask >> device & 1U) != 0;
-  }
-  auto const workspace =
-    expect_workspace(islands, {contributed.get(), devices}, root, blocks, host->get_block_size());
+  auto const workspace   = expect_workspace(islands, mask, root, blocks, host->get_block_size());
   op::detail::union_report report;
   std::optional<builder_type::publication> published;
   {
@@ -202,9 +165,8 @@ void publish_and_check(acc::fixture const& fixture,
   }
   REQUIRE(published);
   REQUIRE_FALSE(published->degraded);
-  REQUIRE(published->route == workspace.how);
-  REQUIRE(report.device_scratch_bytes == workspace.device_scratch_bytes);
-  REQUIRE(report.host_window_bytes == workspace.host_window_bytes);
+  REQUIRE(published->route == route_of(workspace));
+  REQUIRE(ut::workspace_difference(report, workspace) == "");
   REQUIRE(host->get_total_allocated_bytes() == host_before);
   REQUIRE(fixture.allocated_bytes() == baseline);
   acc::require_exact_union(published->filters, expected, devices);
@@ -273,7 +235,7 @@ TEST_CASE(
   auto const devices = GENERATE(std::size_t{2}, std::size_t{4});
   if (lacks_gpus(devices)) { return; }
   acc::fixture fixture({.devices = devices});
-  auto const islands = real_islands(fixture);
+  auto const islands = ut::real_islands(fixture);
   if (islands[0] != islands[1]) {
     WARN("GPUs 0 and 1 do not reach each other; skipping");
     return;
@@ -315,7 +277,7 @@ TEST_CASE("a refused scratch lease on another island's leader moves only that is
 {
   if (lacks_gpus(4)) { return; }
   acc::fixture fixture({.devices = 4});
-  auto const islands = real_islands(fixture);
+  auto const islands = ut::real_islands(fixture);
   if (islands != std::vector<std::uint8_t>{0, 0, 1, 1}) {
     WARN("test needs the GPU pairs {0,1} and {2,3}; skipping");
     return;
@@ -356,7 +318,7 @@ TEST_CASE("islands that join GPUs without mutual pool access are rejected before
   auto const devices = std::min<std::size_t>(4, static_cast<std::size_t>(acc::visible_gpus()));
   if (lacks_gpus(2)) { return; }
   acc::fixture fixture({.devices = devices});
-  auto const islands = real_islands(fixture);
+  auto const islands = ut::real_islands(fixture);
   if (std::ranges::all_of(islands, [](std::uint8_t island) { return island == 0; })) {
     WARN("every fixture GPU reaches every other; skipping");
     return;

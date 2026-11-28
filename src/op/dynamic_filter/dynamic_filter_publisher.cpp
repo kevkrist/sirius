@@ -67,6 +67,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -82,6 +83,20 @@ using detail::recoverable;
 
 /// A field of the publication counters; a reason an attempt ended is counted by setting it to one.
 using counter_field = std::uint64_t dynamic_filter_stats_snapshot::*;
+
+/// How an accumulated Bloom publication moved its arrays between GPUs, for the log.
+[[nodiscard]] constexpr std::string_view route_text(
+  detail::accumulated_bloom_builder::publication_route route) noexcept
+{
+  using enum detail::accumulated_bloom_builder::publication_route;
+  switch (route) {
+    case NONE: return "no transfer between GPUs";
+    case PEER: return "peer copies";
+    case PEER_AND_HOST: return "peer copies and pinned HOST memory";
+    case HOST: return "pinned HOST memory";
+  }
+  return "an unknown route";
+}
 
 /**
  * @brief The probe storage type of every binding, per admitted key of @p plan; a key that no
@@ -488,9 +503,9 @@ struct dynamic_filter_publication_session::state {
       });
       sirius::log::log_noexcept([&] {
         SIRIUS_LOG_INFO(
-          "[dynamic_filter_publication_session] accumulated Bloom published through {}: {} "
-          "filter(s) pushed to {} target(s), {:.1f} ms after the final contribution.",
-          host_staged ? "HOST staging" : "peer copies",
+          "[dynamic_filter_publication_session] accumulated Bloom published ({}): {} filter(s) "
+          "pushed to {} target(s), {:.1f} ms after the final contribution.",
+          route_text(published_filters->route),
           counts.pushed,
           counts.active_targets,
           latency ? std::chrono::duration<double, std::milli>(*latency).count() : 0.0);
