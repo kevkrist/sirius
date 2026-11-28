@@ -1,9 +1,89 @@
-# IMPL_S6_PR: production implementation of S6 (early probe release, issue #1825)
+# IMPL_S6_PR: production implementation of S6 (early probe scheduling, issue #1825)
 
-Spec: `DESIGN_S6_PR.md` (all section-14 recommendations accepted by the user). Base: `prod/stack-2570-on-xfer` 67aeb069.
-Branches: `prod/s6-contract-2570` (C1 + C2, to be moved into #2570), `prod/s6` (S6 proper, on top). Worktree `$R/wt-s6`.
+Spec: `DESIGN_S6_PR.md` (all section-14 recommendations accepted by the user). Base: `prod/stack-2570-on-xfer` 67aeb069
+(#2570 incl. shadow rule, rebased over the transfer PR). Worktree `$R/wt-s6` (measured binary), `$R/wt-s6-split` (per-commit
+verification builds). Run dir `$R/runs/s6`. Status line and authoritative heads: section 0. Resume point: checkpoint log at the end.
 
-Status: IN PROGRESS. Sections below are filled as the work proceeds; the checkpoint log at the end is the resume point.
+## 0. Status and branch heads
+
+@@STATUS@@
+
+## 1. What was built
+
+Naming: the repo's binding glossary (`src/op/dynamic_filter/GLOSSARY.md`) already defines **Early Probe Activation**, **Build
+Layout Completion**, **Ordinary Probe Activation**, **Memory Admission**, **Consumer**, and lists "layout stable" as an Avoid
+word. The code follows the glossary, not the design's working names: design "Early Probe Release" = code
+`early_probe_activation`; "Layout Stable" = Build Layout Completion; "Started Scans" = **Started Consumers**; "release" in
+this note = activation. Three terms were added to the glossary (Started Consumer, Build-Progress Demand, Closure Wake) and
+the Early Probe Activation entry was changed to the started-consumers rule.
+
+Contract commits for #2570 (branch `prod/s6-contract-2570`, on top of 67aeb069, to be moved into #2570):
+- **C2** `feat(dynamic-filter): read channel and session terminal state without a lock`: `sirius_dynamic_filter_set::terminal()`
+  (new) and `dynamic_filter_publication_session::terminal()` (now lock-free), each an `std::atomic<bool>` written once under
+  the existing mutex at the transition; `snapshot().terminal()` reads the same flag. Test in `test_sirius_dynamic_filter.cpp`.
+- **C1** `test(dynamic-filter): guarantee a finalized construction site leaves its session terminal`: paragraph in
+  `docs/super-sirius/dynamic-filters.md` + release-build test (13 sections: single / multi batch publish, empty build,
+  declined inventory, begin admitting no construction, declined task input, incomplete collection, owed publication that
+  never ran, failed publication, cancelled, plan disabled by `restrict_replicas_to`, cross-rank merge without a filter, join
+  without a Publication Plan) in `test_dynamic_filter_publisher.cpp`, tag `[dynamic_filter][publication_lifecycle]`.
+  The `D_ASSERT` in `hash_join_partition_observer.cpp` stays.
+
+S6 proper (branch `prod/s6`, on top of the contract branch):
+- **Closure Wake** (`sirius_physical_operator::request_on_pipeline_close`, `sirius_pipeline::post_closure_wakes`): when a
+  pipeline makes its transition to finished, the targets registered on its operators are collected under the status lock and
+  one `task_creator::schedule(target)` per distinct, not yet finalized target is posted after the lock is released. It is the
+  only notification S6 adds; no callback, no captured reference, nothing from a session / channel / first-pop lock.
+- **Module** `src/op/early_probe_activation.{hpp,cpp}` (+ `early_probe_mode.hpp`): pure `decide_activation`,
+  `admits_build_progress`, `charge_build_batch`; `started_consumers` walk; class `early_probe_activation` (latch: `bind`,
+  `claim`, `close`, verdict, one INFO line, two counters); `wire_early_probe_activation` (post-planning pass: arms eligible
+  joins, registers the Closure Wake on each join's own build PARTITION and on the construction site of every other join that
+  publishes into the Channel of one of its Started Consumers).
+- **Join** (`sirius_physical_hash_join`): `get_next_task_hint` BUILD_PROBE branch: `wait_for_build` -> if the probe side has
+  not finished and `claim()` succeeds, name the probe producer for this one request; every other action calls `close()`;
+  `on_finalize_operator` calls `close()`. `select_build_probe_action` is untouched. `bind_early_probe` decides eligibility
+  (mode; build-first with a build CONCAT; not MARK; not right-family; inputs wired; probe side walkable).
+  `bind_partition_inputs` records the build PARTITION / CONCAT / probe_drives on the join (`note_partition_inputs`).
+- **Memory Admission** (design 6.2): per GPU of the query `used + demand <= stop`; `used = capacity - available`;
+  `demand` = for every build batch still in the build CONCAT's input: landing bytes (if not resident on its GPU) + 2 x bytes;
+  for every batch already deposited in the join's build port: landing + 1 x bytes; unpinned partitions charged to every GPU.
+  Capacity and stop threshold come from the Sirius config of the space (`gpu_memory_space_config`), not from cuCascade.
+- **Mode**: `operator_params::early_probe` (`off | filter_joins | all_joins`, default `all_joins`), no YAML key; internal
+  setting `sirius_test_early_probe_activation` (exists only under `SIRIUS_ENABLE_TEST_OPTIONS=1`); copied to the join at
+  planning. No `std::getenv` in operators.
+- **Observability**: `[early_probe] join N activated|closed verdict=.. evaluations=.. filter_plan=.. started_consumers=..
+  pending_channels=.. demand_gib=.. headroom_gib=..` (INFO, once per armed join); DEBUG `[early_probe] join N armed / not
+  armed: <reason>`; counters `early_probe_activations`, `early_probe_activations_closed` in `dynamic_filter_stats`.
+- **Docs**: `task-creator.md` (section "Early Probe Activation", scan scheduling strategy), `pipeline-execution.md` (Closure
+  Wake; scheduler / filter independence wording), `dynamic-filters.md` (ordering), `memory-management.md` (Memory Admission of
+  Early Probe Activation), `dynamic-filters-implementation-plan.md` (S6 as delivered), GLOSSARY.
+- Not carried over from the prototype: throttle, option 2, gates 0 / 1, env switches, cuCascade patch, timer re-evaluation.
+
+## 2. Deviations from DESIGN_S6_PR.md (each with its reason)
+
+| # | Design | Built | Reason |
+|---|---|---|---|
+| D1 | Names `early_probe_release`, `release_verdict::layout_pending`, "Started Scans" | `early_probe_activation`, `activation_verdict::build_layout_pending`, "Started Consumers" | Binding repo glossary (see section 1) |
+| D2 | Started-scans walk collects GPU_SCAN operators | Collects every Consumer of a started pipeline: scans AND `DYNAMIC_FILTER` operators (join-edge route); entries are (Channel, pipeline), deduplicated by Channel | A filter operator in a started pipeline would otherwise read a pending Channel. Over-approximation, allowed by design 5.3. Held joins on TPC-H: see G3 |
+| D3 | `bind` + own-site wake in `bind_partition_inputs`, cross wakes in a later pass | Everything in one pass, `wire_early_probe_activation`, called by `sirius_engine` between `create_query` and `start_query` | Operators learn their pipeline only in `planner::query` construction; one pass means mode `off` registers nothing at all |
+| D4 | `used = max_memory - available`, stop from Sirius config | `used = configured capacity - available`; capacity and stop from Sirius config | `memory_space::get_max_memory()` is the reservation limit, not the capacity; cuCascade's own thresholds are measured from the capacity |
+| D5 | demand over the build CONCAT's input repository | plus the batches already deposited in the join's build port (1 copy: the hash table) | Multi-partition builds are evaluated again while some partitions are already deposited |
+| D6 | Closure Wake posted after `notify_downstream_pipelines` | posted before it (still after the status lock is released) | The downstream notification recurses into parent pipelines and can finish the query; posting first keeps the wake on the same lifetime footing as the consumer scheduling |
+| D7 | log line `{released|closed}` | `activated|closed` + `evaluations=<n>` | Glossary; `evaluations=0` separates "never waited for a build in BUILD_PROBE mode" from "held" |
+| D8 | one commit per plan step 3..11 | steps 6, 7, 8 are one commit | arming, wake wiring and Memory Admission are one pass / one latch; splitting them needs stub code |
+| D9 | T11 under ASan, T12 TSan loop, sanitizer builds | not run | no sanitizer build on this box within the session; covered by reasoning (no stored callback; latch under `op_state_mutex`) and by the interrupt runs of G8 |
+| D10 | T7 (I1) as a fixture test on both `original_pipeline` branches | pinned in three parts: the hint names the build producer again on every request after the one redirect (unit), a closing pipeline posts its wakes on both branches (unit), every TPC-H / shape run completes all builds | a fixture that runs real CONCAT tasks through both branches is an engine test; the engine runs cover it |
+
+## 3. Tests
+
+@@TESTS@@
+
+## 4. Gates (section 11 of the design), one session vs the base build
+
+@@GATES@@
+
+## 5. Open items
+
+@@OPEN@@
 
 ## Checkpoint log (chronological; newest last)
 
