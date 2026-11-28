@@ -156,6 +156,26 @@ The downgrade executor uses a request-based model with tiered candidate fetching
 
 **Pipeline integration:** When `gpu_pipeline_executor` gets a partial memory reservation (shortfall), it issues a single `request_downgrade(predicate)` where the predicate attempts `make_reservation_or_null(bytes_needed)`. The downgrade stops as soon as the reservation succeeds -- single request, no over-freeing.
 
+### Memory Admission of Early Probe Activation
+
+Early Probe Activation (see [Task Creator](task-creator.md#early-probe-activation)) lets probe-side output queue in repositories before a join's hash tables exist. That output is ordinary data: its tasks take reservations and its idle batches are the first spill candidates. What it must not do is occupy the memory the build still needs. So a join is activated early only if, with the build's remaining needs set aside, every GPU of the query stays at or below the usage at which spilling stops:
+
+```
+used(g)   = capacity(g) - available(g)                      live reservations + resident data
+stop(g)   = downgrade_stop_fraction(g) * capacity(g)        from the space's configuration
+demand(g) = sum over the build batches whose partition is placed on g:
+              batch bytes, if the batch is not resident on g yet
+            + 2 x batch bytes   while the batch waits for its CONCAT (output + hash table)
+            + 1 x batch bytes   once the CONCAT has deposited it (hash table)
+            (a batch of an unpinned partition is charged to every GPU)
+
+admitted  <=>  used(g) + demand(g) <= stop(g)  for every GPU g
+```
+
+`demand` is the Build-Progress Demand. The whole band between the stop and trigger thresholds (20% of capacity with the defaults 0.6 and 0.8) then remains for early probe output before ordinary downgrading even starts; beyond it the existing reservation and downgrade rules apply unchanged. The rule is the same for joins with and without a Publication Plan and uses no estimate of the probe side. The copies are internal constants (`pending_build_copies`, `deposited_build_copies` in `src/op/early_probe_activation.hpp`). The inputs are the build CONCAT's input repository, the join's build port, the join's partition placement, and each GPU space's `get_available_memory()`; the capacity and the stop threshold come from Sirius's configuration of the space because cuCascade does not expose them (`get_max_memory()` is the reservation limit, not the capacity). A batch that a writer holds cannot be measured without blocking, so the join is refused for that evaluation.
+
+A refusal is never final: the rule is read again on every later request that reaches the join while it waits for its build, and Ordinary Probe Activation remains. There is no timer and no memory-release notification. An activation is not revoked.
+
 ### Spill Copy Granularity
 
 **Files:** `src/data/spill_chunked_converters.hpp`, `src/data/spill_chunked_converters.cpp`, `src/data/chunked_spill_copy.hpp`
