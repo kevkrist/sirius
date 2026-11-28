@@ -388,3 +388,11 @@ tests) and every commit builds (table below), so the remaining question is only 
 - Risk: medium-low; no algorithm change, but wide test churn right before the PR opens. Change 2 depends on F2 (who hands the workers to `unite`).
 - Recommendation: do change 2 together with F2 (same files, net deletion). Do change 3 (small). Defer change 1 unless the reviewer of the real PR asks: it buys
   header hygiene only, and the test seam is honest about being one (`accumulated_bloom_test_access`).
+
+### Review resolution / stack2 (interim entry by the transfer developer at hand-back; the stack subagent may append its own table and recipe text)
+- `prod/stack2-2569-on-xfer` **319fa51d** (X' + 14 commits), `prod/stack2-2570-on-xfer` **3de4ff90** (+ 11 commits). No adaptation commit: 91dbc27f / 67aeb069 folded per commit
+  (construction log with what was folded where: `notes/xfer_rebase/build_stack2.log`; script `notes/xfer_rebase/build_stack2.py`).
+- Every one of the 25 commits builds (`$R/logs/s2walk.txt`: 25 x rc=0). Full make at both heads rc=0 (wt-s2569b, wt-stack2).
+- Gates: 2569 head 748 unit cases (222748 assertions) + 27 fault cases pass; 2570 head 772 unit cases (228008 assertions) + 26 fault cases pass (runs/xfer_rr/logs/tests.txt).
+- Trees: `git diff --stat 67aeb069 3de4ff90` and `git diff --stat 91dbc27f 319fa51d` = 18 files, +1148 / -141; `git diff --stat 8c99539f 3acf9c06` = 18 files, +1148 / -138
+  (same files; the 3 extra deleted lines are in the stack's version of an adapted file -- not itemised by me; pre-commit on the stack branches not run by me).
