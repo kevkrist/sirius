@@ -9,3 +9,7 @@ Build: `$R/runs/s6r/bin/sbuild.sh clang-tsan|clang-asan` (flock machine.lock, BU
 - tsan build #2 failed [102/839]: also thrift (boost missing) -> root cause: clang keeps '-isystem $CONDA_PREFIX/include' ahead of duckdb/third_party (gcc demotes it). Reverted source edit; sbuild.sh now reconfigures with CMAKE_CXX_FLAGS += -isystem duckdb/third_party/{re2,thrift} (review-only).
 - agentA build clang-tsan rc=2 23:05:43 head=b25915b4 log=/opt/dlami/nvme/dfperf/runs/s6r/logs/build_clang-tsan.log
 - tsan build #3 failed: CMAKE_CXX_FLAGS come after <INCLUDES>, -isystem deduped. Now -I copies of duckdb/third_party/{re2,thrift} in runs/s6r/inc (copies, since clang dedups by dir identity).
+- agentA build clang-tsan rc=2 23:14:39 head=b25915b4 log=/opt/dlami/nvme/dfperf/runs/s6r/logs/build_clang-tsan.log
+- tsan build #4 failed [1036/1367] on duckdb fmt (same include-order cause); now -I copies of every duckdb/third_party include dir.
+- agentA build clang-tsan rc=2 23:20:53 head=b25915b4 log=/opt/dlami/nvme/dfperf/runs/s6r/logs/build_clang-tsan.log
+- tsan build #5 failed [522/1360]: global -I broke sirius_spdlog_sink (needs env fmt). Now review-only block in cmake/sirius-duckdb-provider.cmake adds the -I copies only to sirius_duckdb_dependency consumers (env SIRIUS_REVIEW_INC).
