@@ -35,3 +35,20 @@ Status: IN PROGRESS. Sections below are filled as the work proceeds; the checkpo
   `shapes.sh` / `shapes.py` / `shapes_cmp.py`). Test config for pressure: `$R/runs/s6/pressure/test_config_20g.yaml`.
   Next: gate session (4 arms, palindromic order, per query one lock hold), then G5 trace pass, G7, G8, pressure, full
   unit suite, history split.
+- 18:06 measured build = wip commit 16032c29 on `prod/s6`, tree ce0c7771 (wt-s6, default all_joins). Gate session started:
+  `session.sh g1 6 base,all,filter,off,off,filter,all,base <q...>` (per query one lock hold, 8 fresh processes, 1 warm +
+  5 hot each; table.py drops the first hot). Chunks q1-5 (running), then 6-10, 11-15, 16-19, 20-22. Tables:
+  `python3 $R/runs/s6/bin/table.py base all g1` (also `base filter g1`, `base off g1`), `g3.py $R/runs/s6/g1_all1 ...`,
+  memory `python3 $R/runs/veager/bin/mem.py $R/telemetry/s6_g1_ base1 all1`.
+- History split in progress in a SECOND worktree `$R/wt-s6-split` (branch `split/s6`, from 9f411000) so wt-s6 keeps the
+  measured binary: c3 Closure Wake committed there (33675a0d, verification build queued: `split_step.sh '<spec>'` ->
+  `$R/runs/s6/split.status`). Planned series: c3 closure wake; c4 pure policy (+ mode header, pure tests); c5 walk +
+  latch + join's recorded build inputs + stats; c6 join hint + wire pass + engine + mode plumbing default off (plan
+  steps 6-8 in one commit: bind happens in one post-planning pass, admission lives in the latch); c9 default
+  filter_joins; c10 default all_joins; c11 docs + GLOSSARY. Final tree must equal the measured tree except comments.
+  When done: `git branch -f prod/s6 split/s6` (after verifying `git diff 16032c29 split/s6` is comments/docs only).
+- TODO list: G5 trace pass (`SIRIUS_LOG_LEVEL=trace session.sh lp 2 base,all 1..22`; `runs/veager/bin/cmp_logs.py
+  $R/runs/s6/lp_base1 $R/runs/s6/lp_all1`; Quent: parse_df.py + quent_df.py + qdf_sum.py), G8 shapes
+  (`flock .. shapes.sh base|all|filter|off|cpu [pinned]`, `shapes_cmp.py base all filter off`), shadow rule check
+  (q21 j18 / q8 j41 `reason=shadowed` in DEBUG logs), pressure (`CFG=$R/runs/s6/pressure/test_config_20g.yaml`),
+  full unit suite (`pixi run make test` under lock) + `[multi_gpu]`, pre-commit -a, final rebuild of final tree.

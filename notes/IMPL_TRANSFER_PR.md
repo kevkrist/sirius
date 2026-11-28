@@ -300,3 +300,14 @@ Not run: the whole unit suite (`make test`), sanitizers, per-commit builds of th
   (F5) unite @throw / @return + docs thread cap. (F6) main's `SiriusContext::initialize` now builds the manager inside `startup_affinity`
   (worker startup CPUs, #2463; not in the old stack base where the 1-CPU confinement was found) -> check whether `use_process_cpus` is still needed; thread-start failure logged.
   (F4) publisher log names the route. Proposals F2/F3/F4-structure -> "Review resolution" section.
+- 18:05 F6 experiment (runs/xfer_rr/exp_noreset, q21 DEBUG, 3 iters, `use_process_cpus` REMOVED): helpers log "7 helper thread(s) on the 80 CPU(s) of the thread that started them";
+  finish 74.6 / 75.6 ms hot (host OR 33-38 ms) = same as with the reset (74-77). Reason: main's `SiriusContext::initialize` holds `startup_affinity(get_worker_startup_cpus())`
+  while it builds the manager (#2463, absent on the old stack base). Decision: delete the leaf affinity reset; helpers inherit the engine's worker startup CPUs (documented on the class).
+- WIP staged in wt-xfer (not committed yet, build running): host_or.{hpp,cpp} (reset deleted, thread-start failure logged via WARN, DEBUG line), test_host_or (inherit test),
+  union_transfer.hpp (@throw/@return, "knows nothing about filters" removed), union_transfer.cu (N1 split loop, N2 `or_executor`), union_plan (merge_slots deleted),
+  publisher (`route_text`, log "accumulated Bloom published (<route>)"), docs (thread cap, log wording, multi-gpu-architecture.md two stale sentences), test_pool_peer_access title,
+  new tests: test/cpp/operator/unite_test_utils.hpp (gpu_arrays + expect_workspace oracle), test_dynamic_filter_unite.cpp (5 cases, tag [unite]), test_dynamic_filter_unite_fault.cpp (2 cases),
+  test_dynamic_filter_union_transfer.cpp uses the oracle. Scripts: runs/xfer_rr/bin (abba_q.sh, one_query.sh, table.py, identity.py, pc.sh <wt> = pre-commit, wt_test.sh <log> <wt> <bin> <tags>).
+- Fold map (fixup -> commit subject): host_or.* + test_host_or -> "add a host OR kernel"; union_plan.* + plan test -> "plan the roles"; union_transfer.{hpp,cu} + 3 new test files + cmake -> "add unite";
+  manager comment, publisher, union transfer test, pool_peer_access title -> "publish accumulated Bloom filters through unite"; docs -> docs commit.
+- Stack plan: new history by per-commit trees = old stack-on-xfer trees + (new xfer - old xfer) with the adaptation commits 91dbc27f / 67aeb069 folded per file into the first stack commit that needs them; build every commit.
