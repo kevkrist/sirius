@@ -319,3 +319,72 @@ Not run: the whole unit suite (`make test`), sanitizers, per-commit builds of th
 - 21:00 ABBA r1 (abba) + r2 (baab) main f1595eb3 vs prod/xfer-main 3acf9c06, n=16/arm, all rc=0, results same: q6 377.6/377.7 (+0.1), q7 742.0/701.9 (-40.1), q10 904.8/881.8 (-23.1),
   q21 1429.8/1237.1 (-192.7). Headline holds. Per-commit builds of the 6 transfer commits: all rc=0 (runs/xfer_rr/logs/percommit_xfer.txt); at the "add unite" commit its own tests pass.
   Running: identity pass (runs/xfer_rr/id_*; `python3 bin/identity.py`), stack2 subagent.
+- 23:47 identity pass DONE: 22 / 22 queries result-identical main vs prod/xfer-main 3acf9c06 (44 processes, all rc=0; runs/xfer_rr/id_*). Waiting only for the stack2 subagent.
+
+## Review resolution (2026-11-28; answers REVIEW_TRANSFER_PR.md)
+
+**Authoritative heads.** Transfer PR: **`prod/xfer-main` `3acf9c06`** (6 commits on origin/main f1595eb3; before the review: `prod/xfer-main-pre-review` 8c99539f; the fixups as
+separate commits: `prod/xfer-main-fixups`). Stack over it: `prod/stack2-2569-on-xfer`, `prod/stack2-2570-on-xfer` (heads and per-commit table: next section).
+The old `prod/stack-25xx-on-xfer` branches (91dbc27f, 67aeb069) are unchanged: S6 work is based on 67aeb069.
+
+| Finding | Status | What changed |
+|---|---|---|
+| F1 tests | DONE | New `test/cpp/operator/unite_test_utils.hpp` (`gpu_arrays`: arrays of any shape per GPU with content that exists only after work queued on the member streams; `expect_workspace`: workspace oracle written from the rules in dynamic-filters.md, no `union_plan`), `test_dynamic_filter_unite.cpp` (5 cases, tag `[unite]`: every refinement x mask x root on 1-4 GPUs with mixed / empty / 16-byte-chunk / 2.5-block shapes and the full report asserted; tiny and odd shapes; literal workspace numbers for pairs and separate GPUs, which also pin the oracle; root scratch x other lease x pinned pool refused together incl. one chunk in flight with >= 2 inputs, report and `degraded` asserted; 6 threads x 40 concurrent calls), `test_dynamic_filter_unite_fault.cpp` (2 cases in `sirius_cuda_fault_test`: one-shot failure at EVERY call index of 9 operations x 6 plans with exception type, join, idle streams, bytes at baseline and a completing retry asserted; 4 ms delay at every call). All in the "add unite" commit, which now has tests. Builder-level `expect_workspace` uses the same oracle; `union_plan::merge_slots` (test-only) deleted. |
+| F2 thread ownership | NOT CHANGED (human decision) | Proposal below. |
+| F3 commit split | NOT CHANGED (human decision) | Split kept; every commit now builds (table) and the "add unite" commit passes its own tests alone. Proposal below. |
+| F4 wording | DONE | Publisher log: `accumulated Bloom published (<route>)` with `no transfer between GPUs` / `peer copies` / `peer copies and pinned HOST memory` / `pinned HOST memory` (`route_text`); "unite knows nothing about filters" removed; docs "log line names the route". NOTE for log parsers: the old text "published through HOST staging / peer copies" is gone. |
+| F4 structure | NOT CHANGED (human decision) | Proposal below. |
+| F5 contract | DONE | `unite` doc: `cucascade::cuda_error` (event creation) and `rmm::cuda_error` (stream acquisition) escape from preparation with nothing submitted (the fault test asserts both types; the reviewer's note said cucascade for both); `accumulation_cuda_error` only once transfers are submitted, arrays then hold between their earlier bits and the union (retry completes, asserted); nullopt = smallest window refused or any `std::bad_alloc` of the preparation, host or device. dynamic-filters.md: thread cap = `min(T, 2 x groups)`, `T` = hardware threads / 4 clamped to 1..8, and at most one thread per 128 KiB of chunk. Also corrected two sentences of multi-gpu-architecture.md that still described the deleted HOST loop. |
+| F6 helper threads | DONE (differently) | The affinity reset is DELETED, not documented: on main `SiriusContext::initialize` builds the manager inside `startup_affinity(get_worker_startup_cpus())` (#2463; missing on the old stack base, where the 1-CPU confinement was found), so the helpers inherit the engine's own CPU policy (80 CPUs here: 96 minus REST reactor CPUs). Measured without the reset: q21 finish 74.6-75.6 ms, same as before; ABBA below. Class doc states "helpers run on the CPUs of the constructing thread"; one DEBUG line logs helper and CPU count; test rewritten. A thread that cannot start: caught as `std::exception` (what `std::thread` throws), one WARN with started / wanted, jobs stay complete. `std::thread` kept (jthread belongs with F2). |
+| N1, N2, N3 | DONE | Split loop without index wraparound; parameter named `or_executor` everywhere; test title. `find_pair_without_pool_access` (test callers only) and N4 left. |
+
+**Gates on `prod/xfer-main` 3acf9c06** (runs/xfer_rr): full `pixi run make` rc=0; `sirius_unittest` DF tag set (section 6.4) 654 cases / 133623 assertions pass (649 + 5); `sirius_cuda_fault_test "[cuda_status_fault]~[.]"`
+27 cases pass (25 + 2); `pre-commit run --from-ref origin/main --to-ref HEAD` clean; each of the 6 commits builds `sirius_unittest` + `sirius_cuda_fault_test` (logs/percommit_xfer.txt);
+22 / 22 queries result-identical to main; ABBA + BAAB, n = 16 per arm, all rc=0:
+
+| q | main f1595eb3 | prod/xfer-main 3acf9c06 | delta | review (8c99539f) |
+|---|---|---|---|---|
+| 6 (control) | 377.6 | 377.7 | +0.1 | -0.0 |
+| 7 | 742.0 | 701.9 | -40.1 | -35.8 |
+| 10 | 904.8 | 881.8 | -23.1 | -29.9 |
+| 21 | 1429.8 | 1237.1 | -192.7 | -190.6 |
+
+Not run: whole `make test`, sanitizers, full-P2P / no-P2P hardware (unchanged from section 7).
+
+### Proposals awaiting a human decision (nothing below is implemented)
+
+**F2 -- who owns the host OR helper threads.** Today: `host_or_workers::shared()` (function-local mutex + `weak_ptr`), kept alive by a default member of
+`sirius_memory_reservation_manager`; `accumulated_bloom_builder::finish` calls `shared()` on every publication.
+- Change: the manager owns the workers outright (`std::unique_ptr<host_or_workers>` behind a forward declaration, created in its constructor only when
+  `peer_islands` of its GPU spaces has >= 2 islands; accessor `host_or_workers* host_or()`); `accumulated_bloom_builder::try_create` already receives the spaces
+  and stores the pointer next to its islands; `finish` passes it to `unite`, and with no workers (one island, or a test without a manager) runs the OR on the
+  calling thread (`host_or_workers{1}` semantics). Delete `shared()`, its mutex and `weak_ptr`, and the `<thread>/<mutex>/<condition_variable>` includes from the
+  manager header. Thread count and CPU list then come from `sirius_config` (the same `get_worker_startup_cpus()` the pools use) instead of `hardware_concurrency()`.
+- Cost: about 60 changed lines in 5 files (manager hpp/cpp, host_or hpp/cpp, Bloom .cu) + test fixtures that divide islands on a full-P2P box must create
+  workers themselves (`builder_access` option). Half a day with gates.
+- Risk: low. Lifetime becomes simpler (manager outlives every builder already). One behaviour change: a 1-GPU or full-P2P engine starts no helper thread.
+- Recommendation: DO IT, inside this PR before it is opened (it removes the only process-wide state the PR adds). Switch to `std::jthread` + stop token at the same time.
+
+**F3 -- commit split / PR size (3.4k lines + the new tests).** After this resolution every commit has its tests (the "add unite" commit now carries the direct and fault
+tests) and every commit builds (table below), so the remaining question is only one PR or a stack.
+- Option A (recommended): a 3-PR stack: (1) `peer_islands` + `host_or` (memory leaf units, ~860 lines, no behaviour change), (2) `union_plan` + `unite` with the
+  direct / fault tests (~2.6k lines, no caller, no behaviour change), (3) `feat(dynamic-filter)!` switch + deletion + docs (~1.7k lines, the only behaviour change and
+  the only one to measure). Cost: none in code (the commits are already cut this way; three branch names + three descriptions). Risk: three reviews instead of
+  one, bottom-up merge; (1) and (2) land dead code for a short time.
+- Option B: one PR, squash-merged, description justifies the size (leaf units with their own tests, commit-by-commit review). Cheapest; hardest to review.
+- Recommendation: A. Title of (3) carries `feat(dynamic-filter)!`; its description states the Q2 behaviour change, the numbers of section 6.1 / this section, and
+  what is covered only by unit tests (full-P2P, no-P2P, islands of 3+).
+
+**F4 (structure) -- interface wider than its one caller.**
+- Change 1, test-only parameters: `finish_impl(root, stream, mr, islands, or_runner, report)` -> `finish(root, stream, mr)` only. Tests that need another grouping
+  build the builder with it (`try_create` takes the island ids it would otherwise compute: one optional parameter at creation, validated there once), and read the
+  workspace from the DEBUG-free `publication` (see change 3). The builder header then no longer includes `union_transfer.hpp` / `host_or.hpp`.
+- Change 2, erasure layers: keep ONE executor type. `unite(request, host_or_workers&)`; delete the `host_or_executor` concept, `inline_host_or_executor` and
+  `union_or_runner` (tests use `host_or_workers{1}`, which already runs inline). About -90 lines.
+- Change 3, `publication_route` (4 values, folded to a bool by its only consumer): replace by what production reads: `publication{filters, bool crossed_host,
+  bool degraded}`; the log prints the island / input counts `unite` already reports. `union_report` keeps only the fields the DEBUG line and the tests assert.
+- Cost: about 250 changed lines, mostly tests (every `builder_access::finish(..., {.islands, .inline_or, .report})` call site: ~40); one day with gates. The #2570
+  stack reads `route` in `build_filter_construction` (2 lines to adapt).
+- Risk: medium-low; no algorithm change, but wide test churn right before the PR opens. Change 2 depends on F2 (who hands the workers to `unite`).
+- Recommendation: do change 2 together with F2 (same files, net deletion). Do change 3 (small). Defer change 1 unless the reviewer of the real PR asks: it buys
+  header hygiene only, and the test seam is honest about being one (`accumulated_bloom_test_access`).

@@ -61,3 +61,10 @@ Reviewer run dir: $R/runs/s6r (bin/, logs/, t1_* timing).
 | 21 | 14/14 | 1111.8 | 1050.0 | -61.8 | -5.6 | 1108 1116 / 1048 1052 | 25 / 46 | same | ok |
 | sum | | 5912 | 5549 | -363 | -6.13 | | | | none worse |
 Developer (all vs base binary) on the same 6: -49.9 -21.2 -46.2 -111.7 -76.9 -69.1 = -375 ms. Reviewer: -363 ms. Consistent; q9 smaller here (-86 vs -112).
+
+## Checkpoint 6 (23:44): ordering probe v2 on shapes DONE
+- Probe (review/s6, sirius_dynamic_filter.cpp): per Channel, count `snapshot()` reads while not Terminal / Terminal; INFO summary at channel destruction.
+- Shapes (40 statements x 2, sequential, unpinned), `SUFFIX=_v2 shapes.sh roff|rall nointerrupt noconcurrent`: both arms 80 channels with producers,
+  nonterminal_reads total 182, terminal_reads total 652, filters 80; per-channel sequence identical position by position (0 diffs).
+  => Early Probe Activation added no pre-Terminal Consumer read on any shape. (Baseline has 2 pre-Terminal reads per channel at preparation; 10 channels have 4+ in BOTH arms.)
+- TPC-H p2_roff / p2_rall (q2 3 5 7 8 9 18 21) running.

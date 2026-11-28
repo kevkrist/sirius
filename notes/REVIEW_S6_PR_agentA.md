@@ -18,3 +18,5 @@ Build: `$R/runs/s6r/bin/sbuild.sh clang-tsan|clang-asan` (flock machine.lock, BU
 - agentA run tsan '[review_s6]' rc=127 23:31:00 log=/opt/dlami/nvme/dfperf/runs/s6r/logs/tsan_review_s6.log reports=0
 - tsan run #1 rc=127: clang link uses RUNPATH (gcc build: RPATH), transitive libnvJitLink resolved to system copy; srun.sh now sets LD_LIBRARY_PATH to the pixi env lib.
 - agentA build clang-asan rc=0 23:38:25 head=b25915b4 log=/opt/dlami/nvme/dfperf/runs/s6r/logs/build_clang-asan.log
+- agentA run tsan '[review_s6]' rc=0 23:43:02 log=/opt/dlami/nvme/dfperf/runs/s6r/logs/tsan_review_s6.log reports=1
+- agentA run tsan '[early_probe],[closure_wake],[dynamic_filter][channel_lifecycle],[dynamic_filter][publication_lifecycle]' rc=0 23:45:31 log=/opt/dlami/nvme/dfperf/runs/s6r/logs/tsan_existing_s6.log reports=0
