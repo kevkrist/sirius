@@ -75,7 +75,40 @@ S6 proper (branch `prod/s6`, on top of the contract branch):
 
 ## 3. Tests
 
-@@TESTS@@
+Unit tests (all in `sirius_unittest`; run under the lock with `$R/runs/s6/bin/ut.sh '<spec>'`):
+
+| Design test | Where | What it pins |
+|---|---|---|
+| T1 | `test_early_probe_activation.cpp` "decide_activation opens only when every condition holds" | all 32 combinations; precedence eligibility > layout > session > channels > memory |
+| T2 | same file, "admits_build_progress ..." and "charge_build_batch ..." | equality admits; one tight GPU refuses; no demand; already above stop; saturation; demand without a GPU; unpinned / foreign placement charged to every GPU |
+| T3 | "started_consumers lists the Consumers a probe side starts" | linear chain (deduplicated Channel), build-first lower join (build side only, rest of its pipeline excluded), probe-driven lower join (both sides + its pipeline), multi-input operator (all ports), stacked joins, depth guard -> no answer |
+| T4 | "early_probe_activation activates at most once and stays closed" | unbound = ineligible; one activation; close before the conditions wins; counters |
+| T5 | "a hash join names its probe producer once Build Layout Completion and its session allow" | both orders (layout then session, session then layout); exactly one redirect; later hints name the build producer (I1, part 1); own-site Closure Wake registered |
+| T6 | "a pending Producer on a Started Consumer's Channel holds the join until it is Terminal", "a Producer in the join's own probe subtree does not hold it" | cross-producer wake registered on the other join's construction site; held with `channels_pending`; opened by the other session Terminal, by the scan pipeline finishing, or superseded by a deposit; stacked probes are not held |
+| T7 | T5 + `test_pipeline_closure_wake.cpp` (both `original_pipeline` values) + engine runs | see deviation D10 |
+| T8 | "a join whose session ended without a filter is still activated early", "the mode decides which joins are armed" | declined / cancelled / empty attempt -> activated without a filter; `filter_joins` leaves a plan-less join alone; `off` arms nothing and registers no wake |
+| T9 | "an armed join that never waits for a build is closed, not activated" | empty build (STANDARD path, closed at finalize); probe side already finished -> not named |
+| T10 | "Memory Admission refuses a join whose build would not leave room, and is read again" | refused then admitted on a later pass (pending batch claimed); exact fit admits; refused -> Ordinary Probe Activation; writer-held batch -> refused for that pass; no GPU -> refused |
+| T11 | `test_pipeline_closure_wake.cpp` "a Closure Wake for a retiring query is dropped" | queued wake holds one work lease and is discarded; quiescing query queues nothing. ASan not run (D9) |
+| T12 | not written as a loop test (D9) | the latch is only touched under `op_state_mutex`; the wake is posted after `pipeline_finished` is visible |
+| T13 | "join shapes outside Early Probe Activation are never armed" | MARK, RIGHT, RIGHT_SEMI, RIGHT_ANTI. STANDARD / MIXED: engine evidence (`evaluations=0` joins, e.g. q2 j42 MIXED_JOIN) |
+| T14 | contract branch: `[dynamic_filter][channel_lifecycle]`, `[dynamic_filter][publication_lifecycle]` | C2, C1 |
+| T15 | engine, separate TEST configs (section 4, "pressure") | not a unit test: a small-GPU config under `test/cpp/config` was not added |
+
+Closure Wake unit tests (`[pipeline][closure_wake]`): each target requested once, after the operator is finalized and the
+pipeline reports finished, with the status lock free (probed from another thread); a finalized target is skipped; a
+failing post does not escape the closure; retiring query drops the request.
+
+Results: `[early_probe],[closure_wake]` 18 cases green on the measured build. Per-commit verification (`$R/runs/s6/split.status`):
+build + focused tags green at 33675a0d, 7dc9844e, ed0fcef8, 31ce1984, adb67540. **Full suite on the final tree b25915b4**
+(`pixi run make test` in `$R/wt-s6-split`, log `$R/logs/s6_make_test.log`): 8 shards, context, cuda_fault, fault_mgpu,
+multi_gpu (161 cases), late_mat, late_mat_fused all exit 0. `pre-commit run -a`: every hook passes on the changed files;
+clang-format reformats one file this work does not touch (`test/cpp/config/test_config_create.cpp`, already unformatted
+in the base). Sanitizer builds: not run.
+
+Exact commands: `flock $R/machine.lock pixi run make test` (in the worktree); focused:
+`pixi run build/release/test/cpp/sirius_unittest "[early_probe],[closure_wake]"`,
+`"[dynamic_filter][channel_lifecycle],[dynamic_filter][publication_lifecycle]"`.
 
 ## 4. Gates (section 11 of the design), one session vs the base build
 
