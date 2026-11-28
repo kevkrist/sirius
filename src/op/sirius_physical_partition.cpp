@@ -254,17 +254,44 @@ void sirius_physical_partition::sink(operator_data const& input_data, ::cuda::st
   auto const& output = dynamic_cast<routed_operator_data const&>(input_data);
   auto const routing = layout();
   if (!routing) { throw std::logic_error("partition sink has no layout"); }
-  auto const& batches = output.get_data_batches();
+  auto const& batches      = output.get_data_batches();
+  auto const& destinations = output.destinations();
+  auto const count         = routing->placement->num_partitions();
+  if (std::ranges::any_of(destinations, [&](std::size_t d) { return d >= count; })) {
+    throw std::out_of_range("partition output destination is outside the layout");
+  }
+  // Sized before the deposit, so the record is never behind what a downstream repository shows. A
+  // batch whose size cannot be read is recorded as the largest size.
+  std::vector<std::size_t> sizes(batches.size(), std::numeric_limits<std::size_t>::max());
   for (std::size_t i = 0; i < batches.size(); ++i) {
-    auto const destination = output.destinations()[i];
-    if (destination >= routing->placement->num_partitions()) {
-      throw std::out_of_range("partition output destination is outside the layout");
-    }
-    for (auto const& next : next_port_after_sink) {
-      next.next_operator->push_data_batch_partitioned(
-        next.next_operator_port_name, batches[i], destination);
+    if (!batches[i]) { continue; }
+    auto const reader = batches[i]->to_read_only();
+    if (auto const* data = reader.get_data()) {
+      sizes[i] = data->get_uncompressed_data_size_in_bytes();
     }
   }
+  {
+    std::scoped_lock guard(_routing_mutex);
+    auto& routed = _routing.bytes_per_destination;
+    if (routed.size() < count) { routed.resize(count, 0); }
+    for (std::size_t i = 0; i < batches.size(); ++i) {
+      routed[destinations[i]] = memory::saturating_add(routed[destinations[i]], sizes[i]);
+    }
+  }
+  for (std::size_t i = 0; i < batches.size(); ++i) {
+    for (auto const& next : next_port_after_sink) {
+      next.next_operator->push_data_batch_partitioned(
+        next.next_operator_port_name, batches[i], destinations[i]);
+    }
+  }
+  std::scoped_lock guard(_routing_mutex);
+  ++_routing.routed_inputs;
+}
+
+sirius_physical_partition::routing_record sirius_physical_partition::routing() const
+{
+  std::scoped_lock guard(_routing_mutex);
+  return _routing;
 }
 
 namespace {
@@ -459,7 +486,12 @@ std::unique_ptr<operator_data> sirius_physical_partition::get_next_task_input_da
     set_layout(*fixed);
   }
   if (_input_observer && !_input_observer->before_claim()) { return nullptr; }
-  return sirius_physical_operator::get_next_task_input_data();
+  auto input = sirius_physical_operator::get_next_task_input_data();
+  if (input) {
+    std::scoped_lock guard(_routing_mutex);
+    ++_routing.claimed_inputs;
+  }
+  return input;
 }
 
 void sirius_physical_partition::on_input_batch_pushed(std::string_view port,

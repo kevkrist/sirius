@@ -21,7 +21,10 @@
 #include "pipeline/data_size_estimator.hpp"
 
 #include <atomic>
+#include <cstddef>
+#include <mutex>
 #include <optional>
+#include <vector>
 
 namespace duckdb {
 class SiriusContext;
@@ -86,6 +89,49 @@ class sirius_physical_partition : public sirius_physical_operator {
     return _layout.load(std::memory_order_acquire);
   }
 
+  /**
+   * @brief What this operator's tasks have claimed and routed so far
+   *
+   * A claim is recorded when a task is given its input, an output batch's bytes before the batch is
+   * deposited downstream, and the input as routed after its whole output is deposited. The record
+   * is therefore never behind what a downstream repository shows, and it does not change with what
+   * later happens to a routed batch: a consumer claiming it, a move to another memory tier, or a
+   * lock held on it.
+   */
+  struct routing_record {
+    /**
+     * @brief Decoded bytes routed to each destination
+     *
+     * A destination past the end received none. Sums saturate, and a routed batch whose size cannot
+     * be read counts as the largest size.
+     */
+    std::vector<std::size_t> bytes_per_destination;
+    /**
+     * @brief Inputs that tasks have claimed
+     */
+    std::size_t claimed_inputs = 0;
+    /**
+     * @brief Claimed inputs whose whole output has been deposited downstream
+     */
+    std::size_t routed_inputs = 0;
+
+    /**
+     * @brief Whether every claimed input has been routed
+     *
+     * Once the operator's pipeline has finished this no longer changes, and it stays false if a
+     * task failed or was abandoned before its deposit.
+     */
+    [[nodiscard]] bool input_routed() const noexcept { return claimed_inputs == routed_inputs; }
+  };
+
+  /**
+   * @brief A copy of the current `routing_record`
+   *
+   * Takes this operator's routing mutex, which `sink` and `get_next_task_input_data` hold only to
+   * update the record.
+   */
+  [[nodiscard]] routing_record routing() const;
+
   /// Input policy queries; these never claim batches.
   std::optional<task_creation_hint> sizing_hint();
   [[nodiscard]] bool input_complete() const;
@@ -114,6 +160,8 @@ class sirius_physical_partition : public sirius_physical_operator {
   sizing_basis _sizing_basis{sizing_basis::measured};
   uint64_t _sizing_bytes{0};
   std::atomic<uint64_t> _actual_bytes{0};
+  mutable std::mutex _routing_mutex;
+  routing_record _routing;  ///< Guarded by `_routing_mutex`
 };
 
 }  // namespace sirius::op
