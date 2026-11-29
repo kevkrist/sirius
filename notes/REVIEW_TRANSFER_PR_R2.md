@@ -37,3 +37,12 @@
 - MUT sep: unit rc=42 () fault rc=42 () failing files: test/cpp/integration/test_gpu_execution_dynamic_filter_multi_partition.cpp x2; test/cpp/operator/dynamic_filter_accumulation_test_utils.hpp x2; test/cpp/operator/test_dynamic_filter_accumulation.cpp x4; test/cpp/operator/test_dynamic_filter_accumulation_fault.cpp x13; test/cpp/operator/test_dynamic_filter_union_transfer.cpp x7; test/cpp/pipeline/test_in_task_publication.cpp x3; 
 - run asan sirius_unittest '[union_transfer],[multi_partition],[in_task_publication]' rc=0 16:48:30 log=/opt/dlami/nvme/dfperf/runs/xfer_r2rev/logs/asan_B.log sanitizer-reports=0 | All tests passed (48565 assertions in 92 test cases)  
 - stack3-2569 unit rc=0 All tests passed (215804 assertions in 753 test cases)
+- run tsan sirius_unittest '[union_transfer]' rc=0 17:03:44 log=/opt/dlami/nvme/dfperf/runs/xfer_r2rev/logs/tsan_union_transfer.log sanitizer-reports=1 | All tests passed (42491 assertions in 7 test cases)  
+- run lsan sirius_unittest '[review_r2],[host_or],[unite]' rc=0 17:07:02 log=/opt/dlami/nvme/dfperf/runs/xfer_r2rev/logs/lsan_A.log sanitizer-reports=0 | All tests passed (34591 assertions in 22 test cases)  
+- stack3-2569 fault rc=0 All tests passed (26830 assertions in 27 test cases)
+- run tsan sirius_unittest '[multi_partition]~[union_transfer],[in_task_publication]' rc=0 17:09:31 log=/opt/dlami/nvme/dfperf/runs/xfer_r2rev/logs/tsan_builder.log sanitizer-reports=8 | All tests passed (6076 assertions in 85 test cases)  
+- tsan runs done
+- MUT ignore_islands: unit rc=42 () fault rc=42 () failing files: test/cpp/operator/test_dynamic_filter_accumulation.cpp x1; test/cpp/operator/test_dynamic_filter_accumulation_fault.cpp x8; test/cpp/operator/test_dynamic_filter_union_transfer.cpp x1; 
+- run asan sirius_cuda_fault_test '[unite]' rc=0 17:10:18 log=/opt/dlami/nvme/dfperf/runs/xfer_r2rev/logs/asan_fault.log sanitizer-reports=0 | All tests passed (24396 assertions in 2 test cases)  
+- asan runs done
+- MUT b_nocross: unit rc=42 () fault rc=42 () failing files: test/cpp/operator/test_dynamic_filter_accumulation.cpp x6; test/cpp/operator/test_dynamic_filter_accumulation_fault.cpp x4; test/cpp/operator/test_dynamic_filter_union_transfer.cpp x7; test/cpp/pipeline/test_in_task_publication.cpp x2; 
