@@ -319,6 +319,7 @@ set(TEST_SOURCES
     test/cpp/operator/test_complete_build_inventory.cpp
     test/cpp/operator/test_dynamic_filter_union_plan.cpp
     test/cpp/operator/test_dynamic_filter_unite.cpp
+    test/cpp/operator/test_review_xfer_r2.cpp
     test/cpp/operator/test_dynamic_filter_union_transfer.cpp
     test/cpp/operator/test_physical_build_filter.cpp
     test/cpp/operator/test_dynamic_filter_accumulation.cpp
