@@ -1,0 +1,33 @@
+feat(dynamic-filter)!: publish accumulated Bloom filters through unite
+
+accumulated_bloom_builder::finish now calls unite for every topology.
+This deletes both former transports: the peer-copy chunk_pipeline, used
+only when every GPU reached every other, and the serial HOST-staged loop
+used otherwise (186 ms per GiB of filter in a microbenchmark with all
+four GPUs of a machine with two GPU pairs contributing).
+
+Behavior changes:
+- GPUs that only partly reach each other copy device to device inside
+  their islands and cross pinned host memory only between islands,
+  instead of staging everything through the host.
+- Refused merge scratch still moves the transfer to the host, as
+  before, but only for the island that was refused; the host exchange
+  no longer needs any device scratch, and the event counts in the new
+  accumulation_publications_degraded.
+- The pinned window holds two chunks in flight, each with one slot per
+  contributing island plus one for the OR output (one slot when a
+  single island contributes); before, one chunk. A refused window is
+  retried at one chunk in flight, which also counts as degraded. The
+  filter is skipped only when that is refused too or another allocation
+  of the preparation fails.
+- publication::transport becomes publication::crossed_host plus
+  degraded; accumulation_publications_host_staged counts publications
+  whose arrays crossed pinned host memory.
+- The publication log line reads "accumulated Bloom published (through
+  pinned HOST memory|without pinned HOST memory)" instead of "published
+  through HOST staging|peer copies".
+
+The builder sorts its GPUs into islands once, at creation, and borrows
+the host OR helper threads of the memory manager that owns their spaces.
+Tests pass try_create a division of those islands to publish as other
+machines would.

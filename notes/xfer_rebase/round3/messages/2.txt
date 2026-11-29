@@ -1,0 +1,15 @@
+feat(memory): add a host OR kernel and its helper threads
+
+host_or combines pinned host ranges with AVX-512 non-temporal stores (or
+8 bytes at a time). host_or_workers is a bounded set of helper threads
+that split one OR with the submitting thread; a job never waits for a
+helper.
+
+sirius_memory_reservation_manager owns the workers. It starts them only
+when its GPUs form two or more islands of mutual pool access and a
+quarter of the constructing thread's CPUs (at least 1, at most 8) allows
+more than one thread per OR: an engine with one GPU, or whose GPUs all
+reach each other, starts no thread. The helpers inherit the constructing
+thread's CPUs; the engine constructs the manager under its startup
+affinity, so they run on the worker startup CPUs. Nothing submits a job
+yet. memory-management.md documents the owner of the helper threads.

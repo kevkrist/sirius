@@ -1,4 +1,79 @@
 # HEAD e7c52e049a5ddbbfbd7c0a27b17774ab8ad5a65a branch prod/xfer-main
+diff --git a/docs/glossary.md b/docs/glossary.md
+index 72a0ccd0..bc1f594f 100644
+--- a/docs/glossary.md
++++ b/docs/glossary.md
+@@ -44,6 +44,10 @@ This document contains definitions of key terms and concepts used throughout the
+ 
+ ## I
+ 
++**Island** - A set of GPUs whose memory pools all grant each other direct access, so that data can be copied from any GPU of the set to any other without passing through host memory. GPUs in different Islands exchange data through pinned host memory. A machine whose GPUs all reach each other is one Island; a GPU that reaches no other is an Island by itself. Computed by `sirius::memory::peer_islands`.
++
++**Island Leader** - The one GPU of an Island that collects the Island's arrays when accumulated dynamic filters are combined across GPUs, and the only GPU of the Island that exchanges data with host memory. Assigned by `sirius::op::detail::union_plan`.
++
+ ## J
+ 
+ ## K
+diff --git a/docs/super-sirius/dynamic-filters.md b/docs/super-sirius/dynamic-filters.md
+index 08317ae6..c9606942 100644
+--- a/docs/super-sirius/dynamic-filters.md
++++ b/docs/super-sirius/dynamic-filters.md
+@@ -112,9 +112,9 @@ Filter presence is separate from attempt completion. A successfully examined emp
+ 
+ **Publication before deposit.** After scatter and construction of all output owners, the same PARTITION calls `publish_if_final(original_id, task_space, stream)` before returning to the normal deposit path. Only the pending original ID can claim publication, including on retry. Every replica becomes ready before any channel push. Publication resolves before the elected task deposits, so work whose readiness requires that deposit or build completion observes the result. Earlier runnable CONCAT or probe work may see an earlier snapshot; there is no global scan barrier. No executor callback or additional scheduling path is involved. The current task GPU is the reduction root. An unadmitted root declines the filter; a mismatched current device, task space, or stream is a fatal invariant failure.
+ 
+-The builder makes every GPU's partial the bitwise OR of all partials. `accumulated_bloom_builder::finish` hands the partials to `unite` (`src/op/dynamic_filter/detail/union_transfer.hpp`), which uses one mechanism for every machine. When the builder is created, `sirius::memory::peer_islands` groups the replica GPUs into *islands*: sets in which every two GPUs hold a pool grant for each other. Each island has one *leader*, the only GPU of the island that exchanges data with the host; the root leads its island, any other island is led by its first contributing GPU. `union_plan` assigns these roles before anything is submitted, and they never change afterwards. Every array moves chunk by chunk (at most 8 MiB) through up to three stages, and a stage with nothing to do is skipped: (1) *merge*: inside an island, each contributing GPU's chunk is copied with `cudaMemcpyPeerAsync` into the leader's scratch and ORed into the leader's chunk by a GPU kernel; (2) *cross*: between islands, each contributing leader copies its chunk into pinned HOST blocks, the host ORs those copies (`sirius::memory::host_or`, split over the `host_or_workers` threads of the `sirius_memory_reservation_manager`), and every leader copies the result back; with a single contributing island the host ORs nothing and the other leaders copy that island's chunk; (3) *fan-out*: inside an island, every other GPU copies the leader's chunk with `cudaMemcpyPeerAsync`. GPUs that all reach each other therefore never touch the host, GPUs that cannot reach each other at all use only the cross stage, and a machine with GPU pairs uses all three. CUDA failures propagate after every stream the call used has been joined; workspace is released only then. A grant establishes pool permissions after private-pool byte verification, without measuring the physical copy route. The final task remains tracked through publication, so its memory peak and execution timing include this cost.
++The builder makes every GPU's partial the bitwise OR of all partials. `accumulated_bloom_builder::finish` hands the partials to `unite` (`src/op/dynamic_filter/detail/union_transfer.hpp`), which uses one mechanism for every machine. When the builder is created, `sirius::memory::peer_islands` sorts the replica GPUs into [*islands*](../glossary.md#i): sets in which every two GPUs hold a pool grant for each other, so that they can copy device to device. Each island has one *leader*, the GPU that collects the island's arrays and the only GPU of the island that exchanges data with the host; the root leads its island, any other island is led by its first contributing GPU, or by its first GPU when none contributes. `union_plan` assigns these roles before anything is submitted, and they never change afterwards. Every array moves chunk by chunk (at most 8 MiB) through up to three stages, and a stage with nothing to do is skipped: (1) *merge*: inside an island, each contributing GPU's chunk is copied with `cudaMemcpyPeerAsync` into the leader's scratch and ORed into the leader's chunk by a GPU kernel; (2) *cross*: between islands, each contributing leader copies its chunk into pinned HOST blocks, the host ORs those copies (`sirius::memory::host_or`, split over the `host_or_workers` threads of the `sirius_memory_reservation_manager`, or run on the calling thread alone when that manager created none), and every leader copies the result back; with a single contributing island the host ORs nothing and the other leaders copy that island's chunk; (3) *fan-out*: inside an island, every other GPU copies the leader's chunk with `cudaMemcpyPeerAsync`. GPUs that all reach each other therefore never touch the host unless refused merge scratch splits their island (next paragraph), GPUs that cannot reach each other at all use only the cross stage, and a machine with GPU pairs uses all three. CUDA failures propagate after every stream the call used has been joined; workspace is released only then. A grant establishes pool permissions after private-pool byte verification, without measuring the physical copy route. The final task remains tracked through publication, so its memory peak and execution timing include this cost.
+ 
+-For chunk size `C`, the merge scratch of an island with `S` contributing GPUs besides its leader is `min(2, total_chunks) * S * C` on the leader: the root's comes from the explicit task allocator (the accepted cuCascade ignore-limit policy can charge it beyond the reservation against global GPU capacity), another leader's from a reservation in that GPU's space. An island with no such GPU takes no scratch. The cross stage holds one pinned window from the root's fixed-block HOST pool for the whole call: with `K` contributing islands and fixed HOST block size `F` it is `W * (K + 1) * ceil(C/F)*F` for `K >= 2` (one slot per input and one for the OR output) and `W * ceil(C/F)*F` for `K == 1`, where `W = min(2, total_chunks)` chunks are in flight. It never allocates a whole-filter HOST buffer. With no transfers, no workspace is allocated. Refused workspace is replaced during preparation instead of ending the attempt: an island whose merge scratch is refused is split into single-GPU islands, which exchange through the host and need no device scratch, and a refused pinned window is retried at one chunk in flight. Only a pinned window refused at one chunk in flight ends the optional attempt. `finish` reports whether the arrays crossed HOST memory and whether workspace was replaced; `accumulation_publications_host_staged` counts finished publications whose Bloom arrays crossed HOST memory, `accumulation_publications_degraded` those with replaced workspace (each also logs one INFO line naming what was refused), and the publication log line says whether pinned HOST memory was used.
++For chunk size `C`, the merge scratch of an island with `S` contributing GPUs besides its leader is `min(2, total_chunks) * S * C` on the leader: the root's comes from the explicit task allocator (the accepted cuCascade ignore-limit policy can charge it beyond the reservation against global GPU capacity), another leader's from a reservation in that GPU's space. An island with no such GPU takes no scratch. The cross stage holds one pinned window from the root's fixed-block HOST pool for the whole call: with `K` contributing islands and fixed HOST block size `F` it is `W * (K + 1) * ceil(C/F)*F` for `K >= 2` (one slot per input and one for the OR output) and `W * ceil(C/F)*F` for `K == 1`, where `W = min(2, total_chunks)` chunks are in flight. It never allocates a whole-filter HOST buffer. With no transfers, no workspace is allocated. Refused workspace is replaced during preparation instead of ending the attempt: an island whose merge scratch is refused is split into single-GPU islands, which exchange through the host and need no device scratch, and a refused pinned window is retried at one chunk in flight. A split island uses the host even on a machine with a single island, where the memory manager started no helper threads: a host OR then runs on the calling thread alone. The optional attempt ends, with nothing submitted, only when the pinned window is refused at one chunk in flight or any other allocation of the preparation throws `std::bad_alloc`. `finish` reports whether the arrays crossed HOST memory and whether workspace was replaced; `accumulation_publications_host_staged` counts finished publications whose Bloom arrays crossed HOST memory, `accumulation_publications_degraded` those with replaced workspace (each also logs one INFO line naming what was refused), and the publication log line says whether pinned HOST memory was used.
+ 
+ **Completion and failure.** Only actual contributions and publication calls count as active operations. `finish_input()` performs no CUDA work: collecting becomes incomplete, a pending publication becomes abandoned, and an already running publisher may finish. Cancellation or drained targets prevent a later fan-out; any complete filters already pushed remain valid. Rights settle exactly once after the selected outcome exists and active operations reach zero. Safely recoverable optional OOM, host allocation, and transient launch failures terminate the optional attempt locally, including after the pending publication has been claimed, without rescheduling mandatory work. They all precede the fan-out, which cannot fail. Only errors attributable to the optional launch receive transient classification (`is_retryable_launch_error`); the builder checks for a pending CUDA error before each optional launch, so a pre-existing error propagates instead. Unexpected errors and failed CUDA cleanup propagate to the query error path. Error cleanup joins accepted work; if unfinished GPU work cannot be joined, reachable storage is deliberately retained and the leak is counted.
+ 
+@@ -331,7 +331,7 @@ The settings live under `sirius.operator_params`:
+ - Accumulation publishes only a Bloom filter (no IN-list or zone map), and only from a closed FULL input. A single-partition multi-batch build needs one folded delivery unless it has an eligible BUILD_FILTER stage.
+ - Accumulation accepts only `INT32` and `INT64` keys; other admitted key types are counted in `keys_skipped_bloom_unsupported` and publish only from a whole build. An accumulated filter is probed through the same per-carrier adapter as every other membership filter, so it serves every probe carrier its key family accepts. Accumulation applies the fan-out's probe-type rule too: a key none of whose bindings it could serve is skipped before any array is allocated, and each binding the accumulated fan-out cannot serve gets no filter; both are counted as `bindings_skipped_incompatible_probe`.
+ - Accumulated publication keeps the elected PARTITION or BUILD_FILTER task's worker slot and reservation through reduction and its host wait, then permits that task's deposit. It delays work requiring that deposit or build completion; it adds no barrier to already-runnable CONCAT, probe, or scan work.
+-- Accumulated publication copies device to device inside every group of GPUs whose pools grant each other and crosses pinned HOST memory, with a host OR, between groups, so missing peer permission does not decline the filter and refused device scratch only moves a group to the host; a refused pinned HOST window can still end the attempt (see [multi-partition build accumulation](#multi-partition-build-accumulation)). A grant does not measure the physical copy route. Each host OR is split over up to `min(T, 2 * contributing groups)` CPU threads, where `T` is a quarter of the worker startup CPUs (the CPUs the thread pools start on), at least 1 and at most 8, and over no more threads than the chunk has 128 KiB parts. The memory manager starts the `T - 1` helper threads once, on those CPUs, and only when its GPUs form more than one group and `T > 1`; an engine with one GPU, or whose GPUs all reach each other, starts none. The threads are shared by all publications; with fewer free cores a publication is slower. Groups of three or more GPUs, more than two groups, and machines without any peer access are covered by unit tests that divide the real groups, not by a benchmark on such hardware.
++- Accumulated publication copies device to device inside every island (a set of GPUs whose pools all grant each other) and crosses pinned HOST memory, with a host OR, between islands, so missing peer permission does not decline the filter and refused device scratch only splits an island into single-GPU islands, which use the host; a pinned HOST window refused at one chunk in flight, or another failed allocation of the preparation, still ends the attempt (see [multi-partition build accumulation](#multi-partition-build-accumulation)). A grant does not measure the physical copy route. Each host OR is split over up to `min(T, 2 * contributing islands)` CPU threads, where `T` is a quarter of the worker startup CPUs (the CPUs the thread pools start on), at least 1 and at most 8, and over no more threads than the chunk has 128 KiB parts. The memory manager starts the `T - 1` helper threads once, on those CPUs, and only when its GPUs form more than one island and `T > 1`; an engine with one GPU, or whose GPUs all reach each other, starts none, and a host OR there, which only a split island causes, runs on the calling thread alone. The threads are shared by all publications; with fewer free cores a publication is slower. Islands of three or more GPUs, more than two islands, and machines without any peer access are covered by unit tests that divide the real islands, not by a benchmark on such hardware.
+ - Accumulation does not yet judge selectivity: a Bloom filter that keeps most probe rows is still built and applied. Such a filter can cost more than it saves.
+ - Identified producer completion is implemented, but other producer kinds, incremental refinement, and completion-driven early scheduling are not.
+ 
+diff --git a/docs/super-sirius/memory-management.md b/docs/super-sirius/memory-management.md
+index 5ca35a5a..b668cedc 100644
+--- a/docs/super-sirius/memory-management.md
++++ b/docs/super-sirius/memory-management.md
+@@ -38,6 +38,8 @@ Each tier has configurable thresholds:
+ - Bridges Sirius' task execution with cuCascade's tiered memory management
+ - On destruction, restores previous cuDF resources to avoid crashes during cleanup
+ 
++`sirius_memory_reservation_manager` also owns the `host-or` helper threads (`host_or_workers`, `src/memory/host_or.hpp`), which share a bitwise OR over pinned host memory with the thread that submits it; accumulated dynamic-filter publication is their user. The constructor starts them only when its GPU spaces form two or more [islands](../glossary.md#i) (`sirius::memory::peer_islands`) and the thread budget is above 1. The budget, `host_or_workers::thread_budget`, is a quarter of the CPUs the constructing thread may run on, at least 1 and at most 8; it counts the submitting thread, so the manager starts one helper fewer than the budget. The helpers inherit the constructing thread's CPUs: `SiriusContext::initialize` constructs the manager while it holds its startup affinity, so in the engine they run on the worker startup CPUs. They are stopped and joined when the manager is destroyed. `sirius_memory_reservation_manager::host_or_workers_of(space)` returns the workers of the manager that owns a GPU space, or null when that manager created none.
++
+ ### Memory Space Configuration
+ 
+ From `sirius_config`:
+diff --git a/docs/super-sirius/multi-gpu-architecture.md b/docs/super-sirius/multi-gpu-architecture.md
+index a0bc08c4..6f3f2dff 100644
+--- a/docs/super-sirius/multi-gpu-architecture.md
++++ b/docs/super-sirius/multi-gpu-architecture.md
+@@ -196,7 +196,7 @@ The underlying byte transfer is `cucascade::convert_gpu_to_gpu` (in `cucascade/s
+ 
+ cuCascade verifies bytes in both directions using private ordinary async pools. Its first verification scans all visible ordered device pairs under a process-wide lock and caches results; this does not test allocations from Sirius's pools or grant them access. `grant_pool_peer_access` separately grants permission on the supplied actual pool after that verification. It leaves ordinary peer state and unrelated pools unchanged, restores the calling device, and preserves CUDA failures in its typed result. Neither verification nor a grant measures the physical copy route. A failed grant does not revoke existing permissions or establish that a later copy will be staged.
+ 
+-Sirius ordinary dynamic-filter replication and late materialization share `memory::enqueue_device_copy`. It checks the actual source pool for its destination before selecting `cudaMemcpyPeerAsync`; unavailable capability uses explicit managed HOST staging for the entire transfer, submitting each leg as a batch where supported and waiting once per leg. Source readiness is explicit: filters supply already-completed storage, and late materialization supplies recorded selection/gather events. Accumulated Bloom publication groups the replica GPUs by live replica-pool grants when its builder is created. It copies device to device inside a group and crosses pinned HOST memory between groups, holding one block-rounded HOST window and, for each group with several contributors, merge scratch on one of its GPUs. Refused scratch moves that group's GPUs to the HOST route during preparation and a refused window is retried at half its size; only a window refused at its smallest size declines the optional attempt. Failures after submission never restart through another route. CUDA errors propagate from every caller after accepted work is drained. The transfer route `peer_copy` records API selection only.
++Sirius ordinary dynamic-filter replication and late materialization share `memory::enqueue_device_copy`. It checks the actual source pool for its destination before selecting `cudaMemcpyPeerAsync`; unavailable capability uses explicit managed HOST staging for the entire transfer, submitting each leg as a batch where supported and waiting once per leg. Source readiness is explicit: filters supply already-completed storage, and late materialization supplies recorded selection/gather events. Accumulated Bloom publication sorts the replica GPUs into [islands](../glossary.md#i), sets of GPUs whose pools all grant each other, from live replica-pool grants when its builder is created. It copies device to device inside an island and crosses pinned HOST memory between islands, holding one block-rounded HOST window and, for each island with a contributing GPU besides its leader (the GPU that collects the island's arrays), merge scratch on that leader. Refused scratch splits that island into single-GPU islands, which exchange through HOST, during preparation, and a refused window is retried at one chunk in flight; only a window refused at one chunk in flight, or another failed allocation of the preparation, declines the optional attempt. Failures after submission never restart through another route. CUDA errors propagate from every caller after accepted work is drained. The transfer route `peer_copy` records API selection only.
+ 
+ **Concurrency invariants for cross-GPU transfers:**
+ 
+@@ -250,7 +250,7 @@ After a downgrade frees enough space, the rescheduled task retries. The reservat
+ | Locality-derived device preferences (operator hint, GPU-resident bytes, NUMA `gpus_of()`, cached-chunk home) clamped into `_active_gpu_ids` | `src/creator/task_creator.cpp` | These are computed from where data lives, not from the admitted set, so any of them can name an excluded device — and the scheduler treats a preference as binding |
+ | HYG-02 invariant: 0 new `rmm::cuda_stream_default` in `src/` outside `legacy/` | grep gate | Default-stream usage breaks per-task-device contract under SCHED-RR |
+ | Accumulated Bloom contributions fold into an exclusive per-GPU partial stream (`cudaStreamWaitEvent` on a transient event) instead of waiting on the host | `src/cuda/sirius_dynamic_bloom_filter.cu` (`accumulated_bloom_builder::enqueue_add`) | Every later copy out of, or free of, a partial array is ordered after all inserts into it, with no per-task host sync |
+-| Accumulated Bloom publication groups the replica GPUs by actual-pool grants, copying directly inside a group and through bounded pinned HOST memory between groups | `src/cuda/union_transfer.cu` (`unite`, called by `accumulated_bloom_builder::finish`) | Direct copies require pool capability; GPUs without it exchange through HOST, while CUDA errors propagate |
++| Accumulated Bloom publication sorts the replica GPUs into islands by actual-pool grants, copying directly inside an island and through bounded pinned HOST memory between islands | `src/cuda/union_transfer.cu` (`unite`, called by `accumulated_bloom_builder::finish`) | Direct copies require pool capability; GPUs without it exchange through HOST, while CUDA errors propagate |
+ | Multi-GPU parquet reads resolve to `cucascade::io::datasource`, not cuDF's path-based factory | `sirius_config::enforce_native_backend_for_multi_gpu()` forces `backend: native` when >1 GPU is configured | A path-based file source can bind to a single CUDA context; native device reads carry the caller's device |
+ 
+ ## Hardware Caveats
 diff --git a/experimental/doris/doris b/experimental/doris/doris
 --- a/experimental/doris/doris
 +++ b/experimental/doris/doris
@@ -26,3 +101,854 @@ index cd61e1e2..ba33ef1a 160000
 @@ -1 +1 @@
 -Subproject commit cd61e1e26a038e82d6550a3ebbe0fbbfe7da78e3
 +Subproject commit ba33ef1a2fb3c6519e819cd767bb8fd1677f1323-dirty
+diff --git a/src/cuda/sirius_dynamic_bloom_filter.cu b/src/cuda/sirius_dynamic_bloom_filter.cu
+index fc3be03f..961fd60f 100644
+--- a/src/cuda/sirius_dynamic_bloom_filter.cu
++++ b/src/cuda/sirius_dynamic_bloom_filter.cu
+@@ -667,7 +667,7 @@ struct accumulated_bloom_builder::impl {
+   std::atomic<bool> leak_storage{false};
+   std::vector<std::unique_ptr<partial>> partials;  // Destroyed before leak_storage.
+   std::vector<std::shared_ptr<sirius_dynamic_bloom_filter>> filters;
+-  std::vector<std::uint8_t> islands;  // Per partial: its group of GPUs with mutual pool access
++  std::vector<std::uint8_t> islands;                           // Per partial: its island
+   sirius::memory::host_or_workers* host_or_workers = nullptr;  // Borrowed from the memory manager
+ };
+ 
+diff --git a/src/memory/host_or.cpp b/src/memory/host_or.cpp
+index 928f6eb5..f9bb8333 100644
+--- a/src/memory/host_or.cpp
++++ b/src/memory/host_or.cpp
+@@ -117,12 +117,10 @@ unsigned host_or_workers::thread_budget(std::size_t cpus) noexcept
+   return static_cast<unsigned>(std::clamp<std::size_t>(cpus / 4, 1, 8));
+ }
+ 
+-host_or_workers::host_or_workers(unsigned threads, std::span<int const> cpus)
++host_or_workers::host_or_workers(unsigned threads)
+ {
+   auto const wanted = std::max(threads, 1U) - 1;
+   _helpers.reserve(wanted);
+-  // New threads start on the CPUs of the thread that creates them.
+-  sirius::exec::scoped_startup_affinity const affinity{cpus};
+   try {
+     while (_helpers.size() < wanted) {
+       _helpers.emplace_back([this](std::stop_token stop) { help(std::move(stop)); });
+@@ -159,6 +157,7 @@ void host_or_workers::run_job(unsigned parts, part_function invoke, void* contex
+   auto const helpers = std::min<std::size_t>(parts == 0 ? 0 : parts - 1, _helpers.size());
+   if (helpers != 0) {
+     current.wanted = static_cast<unsigned>(helpers);
++    _shared_jobs.fetch_add(1, std::memory_order_relaxed);
+     {
+       std::lock_guard lock{_mutex};
+       _open.push_back(&current);
+diff --git a/src/memory/host_or.hpp b/src/memory/host_or.hpp
+index ac44055e..48eff872 100644
+--- a/src/memory/host_or.hpp
++++ b/src/memory/host_or.hpp
+@@ -19,9 +19,9 @@
+  * @brief Bitwise OR of host byte ranges, and the worker threads that split one OR over several
+  * cores.
+  *
+- * `sirius::op::detail::unite` combines the chunks that several GPUs staged in pinned host memory
++ * Accumulated-filter publication combines the chunks that several GPUs staged in pinned host memory
+  * with `host_or`. It splits each chunk into parts and runs them on the `host_or_workers` of the
+- * engine's `sirius_memory_reservation_manager`, or on the calling thread when that manager started
++ * engine's `sirius_memory_reservation_manager`, or on the calling thread when that manager created
+  * none.
+  */
+ 
+@@ -31,6 +31,7 @@
+ #include <concepts>
+ #include <condition_variable>
+ #include <cstddef>
++#include <cstdint>
+ #include <memory>
+ #include <mutex>
+ #include <span>
+@@ -80,12 +81,11 @@ class host_or_workers {
+    * @brief Starts `threads - 1` helpers, or as many of them as the system allows; starting fewer
+    * logs one warning.
+    *
+-   * @throw std::invalid_argument or std::runtime_error if @p cpus is not empty and the calling
+-   * thread cannot be bound to it (`sirius::exec::scoped_startup_affinity`)
++   * The helpers may run on the CPUs the calling thread may run on at this moment.
++   *
+    * @param threads Threads one job may use, the submitter included; at least 1
+-   * @param cpus The CPUs the helpers may run on; empty for the CPUs of the calling thread
+    */
+-  explicit host_or_workers(unsigned threads, std::span<int const> cpus = {});
++  explicit host_or_workers(unsigned threads);
+ 
+   host_or_workers(host_or_workers const&)            = delete;
+   host_or_workers& operator=(host_or_workers const&) = delete;
+@@ -95,6 +95,15 @@ class host_or_workers {
+     return static_cast<unsigned>(_helpers.size()) + 1;
+   }
+ 
++  /**
++   * @brief Number of jobs so far that were offered to the helpers: every `run` of two or more parts
++   * while at least one helper exists. Lets a caller tell that its work went through these workers.
++   */
++  [[nodiscard]] std::uint64_t shared_jobs() const noexcept
++  {
++    return _shared_jobs.load(std::memory_order_relaxed);
++  }
++
+   /**
+    * @brief Calls `body(i)` once for each `i` in `[0, parts)`, on this thread and on idle helpers,
+    * and returns when all calls returned. Thread-safe.
+@@ -134,7 +143,8 @@ class host_or_workers {
+   std::condition_variable_any _wake;
+   std::vector<job*> _open;               ///< Jobs that still want helpers; guarded by `_mutex`
+   std::atomic<unsigned> _open_count{0};  ///< `_open.size()`, readable without the mutex
+-  std::vector<std::jthread> _helpers;    ///< Declared last: stopped and joined before the rest
++  std::atomic<std::uint64_t> _shared_jobs{0};
++  std::vector<std::jthread> _helpers;  ///< Declared last: stopped and joined before the rest
+ };
+ 
+ }  // namespace sirius::memory
+diff --git a/src/memory/sirius_memory_reservation_manager.cpp b/src/memory/sirius_memory_reservation_manager.cpp
+index 8cba28d6..92efc61f 100644
+--- a/src/memory/sirius_memory_reservation_manager.cpp
++++ b/src/memory/sirius_memory_reservation_manager.cpp
+@@ -53,7 +53,7 @@ struct gpu_tracking_scope_registry {
+   // GPU space -> the HOST space its manager stages cross-GPU copies through (may be null).
+   std::unordered_map<cucascade::memory::memory_space const*, cucascade::memory::memory_space const*>
+     host_staging;
+-  // GPU space -> the host OR helper threads of its manager (null when it started none).
++  // GPU space -> the host OR helper threads of its manager (null when it created none).
+   std::unordered_map<cucascade::memory::memory_space const*, host_or_workers*> host_or;
+ };
+ 
+@@ -66,8 +66,7 @@ gpu_tracking_scope_registry& gpu_tracking_scopes()
+ }  // namespace
+ 
+ sirius_memory_reservation_manager::sirius_memory_reservation_manager(
+-  const std::vector<cucascade::memory::memory_space_config>& configs,
+-  std::span<int const> helper_cpus)
++  const std::vector<cucascade::memory::memory_space_config>& configs)
+   : cucascade::memory::memory_reservation_manager(configs)
+ {
+   auto gpu_spaces = this->get_memory_spaces_for_tier(cucascade::memory::Tier::GPU);
+@@ -80,13 +79,13 @@ sirius_memory_reservation_manager::sirius_memory_reservation_manager(
+       "Pool access unavailable: owner GPU {}, accessor GPU {}", owner_device, accessor_device);
+     return true;
+   });
+-  // Only GPUs in different islands exchange accumulated filters through a host OR.
++  // GPUs in different islands exchange accumulated filters through a host OR on every publication.
+   if (auto const islands = peer_islands(gpu_spaces);
+       std::ranges::any_of(islands, [](auto island) { return island != 0; })) {
++    // The helpers inherit this thread's CPUs, so their number follows from the same CPUs.
+     auto const threads = host_or_workers::thread_budget(
+-      helper_cpus.empty() ? cucascade::exec::thread_util::get_current_thread_affinity().size()
+-                          : helper_cpus.size());
+-    if (threads > 1) { host_or_workers_ = std::make_unique<host_or_workers>(threads, helper_cpus); }
++      cucascade::exec::thread_util::get_current_thread_affinity().size());
++    if (threads > 1) { host_or_workers_ = std::make_unique<host_or_workers>(threads); }
+   }
+   // Allocate bookkeeping before changing process-wide resources.
+   prev_device_mrs_.reserve(gpu_spaces.size());
+diff --git a/src/memory/sirius_memory_reservation_manager.hpp b/src/memory/sirius_memory_reservation_manager.hpp
+index 15741631..808de8f3 100644
+--- a/src/memory/sirius_memory_reservation_manager.hpp
++++ b/src/memory/sirius_memory_reservation_manager.hpp
+@@ -26,7 +26,6 @@
+ 
+ #include <memory>
+ #include <optional>
+-#include <span>
+ #include <vector>
+ 
+ namespace sirius {
+@@ -42,17 +41,16 @@ class sirius_memory_reservation_manager : public cucascade::memory::memory_reser
+   /**
+    * @brief Builds the memory spaces of @p configs and installs their allocators.
+    *
+-   * Starts `host_or_workers` only when the GPU spaces form two or more islands (`peer_islands`),
+-   * the one case in which accumulated-filter publication ORs on the host, and @p helper_cpus allows
+-   * more than one thread per OR (`host_or_workers::thread_budget`).
++   * Starts `host_or_workers` when the GPU spaces form two or more islands (`peer_islands`), where
++   * accumulated-filter publications that span islands OR on the host, and the CPUs the calling
++   * thread may run on allow more than one thread per OR (`host_or_workers::thread_budget`). The
++   * helper threads inherit those CPUs, so the engine constructs its manager while it holds its
++   * startup affinity.
+    *
+    * @param configs The spaces to build; at least one GPU space
+-   * @param helper_cpus The CPUs the host OR helper threads may run on; empty for the CPUs of the
+-   * calling thread. The engine passes `sirius_config::get_worker_startup_cpus()`
+    */
+   explicit sirius_memory_reservation_manager(
+-    const std::vector<cucascade::memory::memory_space_config>& configs,
+-    std::span<int const> helper_cpus = {});
++    const std::vector<cucascade::memory::memory_space_config>& configs);
+ 
+   ~sirius_memory_reservation_manager();
+ 
+@@ -89,8 +87,7 @@ class sirius_memory_reservation_manager : public cucascade::memory::memory_reser
+    * Lookups are synchronized; the returned workers live as long as the manager that owns @p space.
+    *
+    * @param space GPU memory space to look up
+-   * @return The workers, or nullptr if @p space is unregistered or its manager started no helper
+-   * thread
++   * @return The workers, or nullptr if @p space is unregistered or its manager created none
+    */
+   [[nodiscard]] static host_or_workers* host_or_workers_of(
+     cucascade::memory::memory_space const& space);
+diff --git a/src/op/dynamic_filter/detail/accumulated_bloom_builder.hpp b/src/op/dynamic_filter/detail/accumulated_bloom_builder.hpp
+index 3c076de2..4866cef9 100644
+--- a/src/op/dynamic_filter/detail/accumulated_bloom_builder.hpp
++++ b/src/op/dynamic_filter/detail/accumulated_bloom_builder.hpp
+@@ -187,7 +187,7 @@ class accumulated_bloom_builder final {
+    * tracker for those GPUs; a tracked caller is refused like missing capacity. The GPUs are grouped
+    * into islands of mutual pool access (`sirius::memory::peer_islands`) once, here; `finish` copies
+    * device to device inside an island. The host OR helper threads of the GPUs'
+-   * `sirius_memory_reservation_manager`, if it started any, are borrowed for `finish`.
++   * `sirius_memory_reservation_manager`, if it created any, are borrowed for `finish`.
+    *
+    * @throw cucascade::cuda_error if a pool access query fails
+    * @throw accumulation_invariant_error if @p islands does not hold one id per distinct GPU or
+@@ -259,11 +259,11 @@ class accumulated_bloom_builder final {
+    * @brief Makes every partial the union of all partials (`unite`) and waits for every replica on
+    * the host.
+    *
+-   * Copies device to device inside every group of GPUs whose pools grant each other, and through
+-   * pinned memory of the root's HOST space, where the host ORs the groups' chunks, between groups.
+-   * Refused device scratch moves a group to the host instead of failing. The builder retains every
+-   * completed filter owner; channels may share them. Scratch uses @p scratch_mr only during this
+-   * call and is freed after every submitted transfer has retired.
++   * Copies device to device inside every island, and between islands through pinned memory of the
++   * root's HOST space, where the host ORs the islands' chunks. Refused device scratch moves an
++   * island to the host instead of failing. The builder retains every completed filter owner;
++   * channels may share them. Scratch uses @p scratch_mr only during this call and is freed after
++   * every submitted transfer has retired.
+    *
+    * @pre Every `enqueue_add` returned; this is the only `finish` call; the caller is the only user
+    *      of the builder
+@@ -272,8 +272,8 @@ class accumulated_bloom_builder final {
+    * @param root The reducing GPU, current on the calling thread
+    * @param stream The publication stream of @p root
+    * @param scratch_mr Resource borrowing the task's reservation
+-   * @return The published filters, or no value when @p root holds no partial or the pinned HOST
+-   *         workspace is refused
++   * @return The published filters, or no value when @p root holds no partial, the pinned HOST
++   * workspace is refused, or another allocation fails while the transfer is prepared
+    */
+   [[nodiscard]] std::optional<publication> finish(rmm::cuda_device_id root,
+                                                   ::cuda::stream_ref stream,
+diff --git a/src/op/dynamic_filter/detail/union_plan.hpp b/src/op/dynamic_filter/detail/union_plan.hpp
+index 1b135e9d..554d49e3 100644
+--- a/src/op/dynamic_filter/detail/union_plan.hpp
++++ b/src/op/dynamic_filter/detail/union_plan.hpp
+@@ -19,7 +19,7 @@
+  * @brief Who does what when `unite` makes equally shaped arrays on several GPUs equal to their
+  * bitwise OR.
+  *
+- * Vocabulary, shared with `union_transfer.hpp`:
++ * Vocabulary:
+  * - A member is one GPU's copy of the arrays, named by its index in the request.
+  * - An island is a set of members that can copy directly between each other (see
+  *   `sirius::memory::peer_islands`).
+diff --git a/src/op/dynamic_filter/dynamic_filter_publisher.cpp b/src/op/dynamic_filter/dynamic_filter_publisher.cpp
+index 6a4a00ab..11699694 100644
+--- a/src/op/dynamic_filter/dynamic_filter_publisher.cpp
++++ b/src/op/dynamic_filter/dynamic_filter_publisher.cpp
+@@ -456,8 +456,8 @@ struct dynamic_filter_publication_session::state {
+         skip_locked(&dynamic_filter_stats_snapshot::accumulations_skipped_admission);
+         return;
+       }
+-      auto const filters     = published_filters->filters;
+-      bool const host_staged = published_filters->crossed_host;
++      auto const filters      = published_filters->filters;
++      bool const crossed_host = published_filters->crossed_host;
+       {
+         std::scoped_lock lock(mutex);
+         outcome.membership_filters_built = filters.size();
+@@ -489,7 +489,7 @@ struct dynamic_filter_publication_session::state {
+         SIRIUS_LOG_INFO(
+           "[dynamic_filter_publication_session] accumulated Bloom published ({}): {} filter(s) "
+           "pushed to {} target(s), {:.1f} ms after the final contribution.",
+-          host_staged ? "through pinned HOST memory" : "without pinned HOST memory",
++          crossed_host ? "through pinned HOST memory" : "without pinned HOST memory",
+           counts.pushed,
+           counts.active_targets,
+           latency ? std::chrono::duration<double, std::milli>(*latency).count() : 0.0);
+@@ -499,7 +499,7 @@ struct dynamic_filter_publication_session::state {
+       outcome.filters_pushed                        = counts.pushed;
+       outcome.bindings_skipped_incompatible_probe   = counts.incompatible_probes;
+       outcome.accumulation_publications_finished    = published ? 1 : 0;
+-      outcome.accumulation_publications_host_staged = published && host_staged ? 1 : 0;
++      outcome.accumulation_publications_host_staged = published && crossed_host ? 1 : 0;
+       outcome.accumulation_publications_degraded = published && published_filters->degraded ? 1 : 0;
+       if (latency) {
+         outcome.accumulation_publication_latency_ns = static_cast<std::uint64_t>(
+diff --git a/src/sirius_context.cpp b/src/sirius_context.cpp
+index 7fb2e025..7f6391ce 100644
+--- a/src/sirius_context.cpp
++++ b/src/sirius_context.cpp
+@@ -1057,7 +1057,7 @@ void SiriusContext::initialize(const sirius::parsed_sirius_config& config)
+   }
+ 
+   memory_manager_ = std::make_unique<sirius::memory::sirius_memory_reservation_manager>(
+-    config_.get_memory_space_configs(), config_.get_worker_startup_cpus());
++    config_.get_memory_space_configs());
+ 
+   // Session cache for pinned GPU-resident cuVS ANN indexes. Takes the memory
+   // manager so an index build can reserve its GPU footprint through Sirius.
+diff --git a/test/cpp/memory/test_host_or.cpp b/test/cpp/memory/test_host_or.cpp
+index 3e184ed2..288c8cd0 100644
+--- a/test/cpp/memory/test_host_or.cpp
++++ b/test/cpp/memory/test_host_or.cpp
+@@ -107,6 +107,23 @@ TEST_CASE("host_or_workers runs every part exactly once", "[host_or]")
+   }
+ }
+ 
++TEST_CASE("host_or_workers counts the jobs it offers to its helpers", "[host_or]")
++{
++  auto body = [](unsigned) noexcept {};
++  host_or_workers alone{1};
++  alone.run(8, body);
++  CHECK(alone.shared_jobs() == 0);
++  host_or_workers workers{3};
++  CHECK(workers.shared_jobs() == 0);
++  // One part stays on the submitter.
++  workers.run(0, body);
++  workers.run(1, body);
++  CHECK(workers.shared_jobs() == 0);
++  workers.run(2, body);
++  workers.run(33, body);
++  CHECK(workers.shared_jobs() == 2);
++}
++
+ TEST_CASE("host_or_workers shares its helpers between concurrent submitters", "[host_or]")
+ {
+   constexpr unsigned submitters = 12;
+@@ -198,10 +215,7 @@ void require_helpers_on(host_or_workers& workers, std::span<int const> want)
+ }
+ }  // namespace
+ 
+-TEST_CASE(
+-  "host_or_workers helpers started without a CPU list run on the CPUs of the thread that "
+-  "starts them",
+-  "[host_or]")
++TEST_CASE("host_or_workers helpers run on the CPUs of the thread that starts them", "[host_or]")
+ {
+   // Two CPUs of the process: fewer than it may use, and more than one.
+   auto const two = first_two(affinity_of_caller());
+@@ -217,18 +231,4 @@ TEST_CASE(
+   }}.join();
+   require_helpers_on(*workers, two);
+ }
+-
+-TEST_CASE(
+-  "host_or_workers helpers started with a CPU list run only on those CPUs and leave the "
+-  "starting thread where it was",
+-  "[host_or]")
+-{
+-  auto const before = affinity_of_caller();
+-  auto const two    = first_two(before);
+-  if (two.size() < 2 || CPU_COUNT(&before) < 3) { return; }
+-  host_or_workers workers{3, two};
+-  auto const after = affinity_of_caller();
+-  CHECK(CPU_EQUAL(&before, &after));
+-  require_helpers_on(workers, two);
+-}
+ #endif
+diff --git a/test/cpp/memory/test_host_or_ownership.cpp b/test/cpp/memory/test_host_or_ownership.cpp
+index e2827bc1..4f012adb 100644
+--- a/test/cpp/memory/test_host_or_ownership.cpp
++++ b/test/cpp/memory/test_host_or_ownership.cpp
+@@ -16,8 +16,12 @@
+ 
+ /**
+  * @file test_host_or_ownership.cpp
+- * @brief Tests of when a `sirius_memory_reservation_manager` starts host OR helper threads: only
+- * for GPUs in two or more islands, the one case in which a publication ORs on the host.
++ * @brief Tests of when a `sirius_memory_reservation_manager` creates `host_or_workers`, on which
++ * CPUs their helper threads run, and that the threads end with the manager.
++ *
++ * Helper threads are observed through the workers themselves: one job whose parts wait for each
++ * other runs on every thread of the workers, and each part reports the thread it ran on. Nothing is
++ * counted by thread name, so helper threads of other managers in the process do not matter.
+  */
+ 
+ #include "catch.hpp"
+@@ -27,88 +31,100 @@
+ 
+ #include <cuda_runtime_api.h>
+ 
++#include <cucascade/exec/thread_util.hpp>
+ #include <cucascade/memory/common.hpp>
+ #include <cucascade/memory/config.hpp>
+ #include <cucascade/memory/memory_space.hpp>
+ #include <sched.h>
++#include <sys/syscall.h>
+ #include <sys/types.h>
++#include <unistd.h>
+ 
+ #include <algorithm>
++#include <atomic>
++#include <cerrno>
+ #include <chrono>
+ #include <cstddef>
+-#include <filesystem>
+-#include <fstream>
+ #include <memory>
++#include <mutex>
+ #include <span>
+-#include <string>
+ #include <thread>
+-#include <utility>
+ #include <vector>
+ 
+ namespace {
+ using cucascade::memory::Tier;
+ using sirius::memory::host_or_workers;
+ using manager_type = sirius::memory::sirius_memory_reservation_manager;
++using clock_type   = std::chrono::steady_clock;
+ 
+-/// The ids of this process's threads named as `host_or_workers` names its helpers, in order.
+-std::vector<pid_t> helper_threads()
+-{
+-  std::vector<pid_t> threads;
+-  std::error_code ignored;
+-  for (std::filesystem::directory_iterator task{"/proc/self/task", ignored}, end;
+-       !ignored && task != end;
+-       task.increment(ignored)) {
+-    // A thread that exited since the listing has no name to read.
+-    std::string name;
+-    std::getline(std::ifstream{task->path() / "comm"}, name);
+-    if (name == "host-or") { threads.push_back(std::stoi(task->path().filename().string())); }
+-  }
+-  std::ranges::sort(threads);
+-  return threads;
+-}
++/// Longest any wait in this file lasts; far above what a thread needs to start, wake up or exit.
++constexpr std::chrono::seconds patience{10};
+ 
+-/// `helper_threads` once it holds @p count threads or two seconds passed: a helper names itself
+-/// only after it started.
+-std::vector<pid_t> helper_threads_once(std::size_t count)
++/// The CPUs the calling thread may run on.
++std::vector<int> cpus_of_caller()
+ {
+-  auto const deadline = std::chrono::steady_clock::now() + std::chrono::seconds{2};
+-  auto threads        = helper_threads();
+-  while (threads.size() != count && std::chrono::steady_clock::now() < deadline) {
+-    std::this_thread::sleep_for(std::chrono::milliseconds{1});
+-    threads = helper_threads();
++  cpu_set_t set;
++  CPU_ZERO(&set);
++  REQUIRE(sched_getaffinity(0, sizeof(set), &set) == 0);
++  std::vector<int> cpus;
++  for (int cpu = 0; cpu < CPU_SETSIZE; ++cpu) {
++    if (CPU_ISSET(cpu, &set)) { cpus.push_back(cpu); }
+   }
+-  return threads;
++  return cpus;
+ }
+ 
+-/// `helper_threads` once two listings 5 ms apart agree: a helper that an earlier test joined can
+-/// stay listed for a moment after the join returned.
+-std::vector<pid_t> settled_helper_threads()
++/// One helper thread as a part of a job saw it.
++struct helper_thread {
++  pid_t id;               ///< Kernel thread id
++  std::vector<int> cpus;  ///< The CPUs it may run on
++};
++
++/// The helper threads of @p workers that take part in a job of `max_parts()` parts. Every part
++/// waits until all parts have started, so no thread runs two of them; a helper that does not turn
++/// up within `patience` is missing from the result.
++std::vector<helper_thread> helpers_of(host_or_workers& workers)
+ {
+-  auto threads = helper_threads();
+-  for (;;) {
+-    std::this_thread::sleep_for(std::chrono::milliseconds{5});
+-    auto again = helper_threads();
+-    if (again == threads) { return threads; }
+-    threads = std::move(again);
+-  }
++  auto const parts    = workers.max_parts();
++  auto const caller   = std::this_thread::get_id();
++  auto const deadline = clock_type::now() + patience;
++  std::atomic<unsigned> started{0};
++  std::mutex mutex;
++  std::vector<helper_thread> helpers;
++  workers.run(parts, [&](unsigned) noexcept {
++    started.fetch_add(1);
++    while (started.load() < parts && clock_type::now() < deadline) {
++      std::this_thread::sleep_for(std::chrono::milliseconds{1});
++    }
++    if (std::this_thread::get_id() == caller) { return; }
++    cpu_set_t set;
++    CPU_ZERO(&set);
++    (void)sched_getaffinity(0, sizeof(set), &set);
++    helper_thread helper{static_cast<pid_t>(::syscall(SYS_gettid)), {}};
++    for (int cpu = 0; cpu < CPU_SETSIZE; ++cpu) {
++      if (CPU_ISSET(cpu, &set)) { helper.cpus.push_back(cpu); }
++    }
++    std::lock_guard lock{mutex};
++    helpers.push_back(std::move(helper));
++  });
++  return helpers;
+ }
+ 
+-/// The CPUs the thread @p thread may run on; the calling thread for 0.
+-std::vector<int> cpus_of(pid_t thread = 0)
++/// Whether the thread @p id of this process has ended, waiting up to `patience` for it: joining a
++/// thread returns a moment before the kernel forgets it.
++bool ended(pid_t id)
+ {
+-  cpu_set_t set;
+-  CPU_ZERO(&set);
+-  REQUIRE(sched_getaffinity(thread, sizeof(set), &set) == 0);
+-  std::vector<int> cpus;
+-  for (int cpu = 0; cpu < CPU_SETSIZE; ++cpu) {
+-    if (CPU_ISSET(cpu, &set)) { cpus.push_back(cpu); }
++  auto const gone = [&] {
++    return ::syscall(SYS_tgkill, ::getpid(), id, 0) == -1 && errno == ESRCH;
++  };
++  for (auto const deadline = clock_type::now() + patience; !gone();) {
++    if (clock_type::now() >= deadline) { return false; }
++    std::this_thread::sleep_for(std::chrono::milliseconds{1});
+   }
+-  return cpus;
++  return true;
+ }
+ 
+ /// A manager with one small GPU space on each of @p devices and nothing else.
+-std::unique_ptr<manager_type> make_manager(std::span<int const> devices,
+-                                           std::span<int const> helper_cpus = {})
++std::unique_ptr<manager_type> make_manager(std::span<int const> devices)
+ {
+   std::vector<cucascade::memory::memory_space_config> configs;
+   for (auto const device : devices) {
+@@ -117,11 +133,11 @@ std::unique_ptr<manager_type> make_manager(std::span<int const> devices,
+     config.memory_capacity = 16ULL << 20;
+     configs.emplace_back(config);
+   }
+-  return std::make_unique<manager_type>(configs, helper_cpus);
++  return std::make_unique<manager_type>(configs);
+ }
+ 
+-/// The visible GPUs grouped by island, found with a manager over all of them that is gone again
+-/// when this returns.
++/// The visible GPUs listed island by island, found with a manager over all of them that is gone
++/// again when this returns.
+ std::vector<std::vector<int>> visible_islands()
+ {
+   int count = 0;
+@@ -130,37 +146,30 @@ std::vector<std::vector<int>> visible_islands()
+   for (int device = 0; device < count; ++device) {
+     devices[static_cast<std::size_t>(device)] = device;
+   }
+-  auto const probe = make_manager(devices);
+-  auto const ids   = sirius::memory::peer_islands(probe->get_memory_spaces_for_tier(Tier::GPU));
++  auto const probe  = make_manager(devices);
++  auto const spaces = probe->get_memory_spaces_for_tier(Tier::GPU);
++  auto const ids    = sirius::memory::peer_islands(spaces);
+   std::vector<std::vector<int>> islands;
+   for (std::size_t index = 0; index < ids.size(); ++index) {
+     if (ids[index] >= islands.size()) { islands.resize(ids[index] + std::size_t{1}); }
+-    islands[ids[index]].push_back(
+-      probe->get_memory_spaces_for_tier(Tier::GPU)[index]->get_device_id());
++    islands[ids[index]].push_back(spaces[index]->get_device_id());
+   }
+   return islands;
+ }
+ 
+-/// Requires that building a manager over @p devices starts no helper thread.
+-void require_no_helper_thread(std::span<int const> devices)
++/// Requires that a manager over @p devices creates no host OR workers.
++void require_no_workers(std::span<int const> devices)
+ {
+-  auto const before = settled_helper_threads();
+-  auto const cpus   = cpus_of();
+-  {
+-    auto const manager = make_manager(devices);
+-    for (auto const* space : manager->get_memory_spaces_for_tier(Tier::GPU)) {
+-      CHECK(manager_type::host_or_workers_of(*space) == nullptr);
+-    }
+-    // Long enough for a helper started by mistake to name itself.
+-    std::this_thread::sleep_for(std::chrono::milliseconds{50});
+-    CHECK(helper_threads() == before);
+-    CHECK(cpus_of() == cpus);
++  auto const manager = make_manager(devices);
++  auto const spaces  = manager->get_memory_spaces_for_tier(Tier::GPU);
++  REQUIRE(spaces.size() == devices.size());
++  for (auto const* space : spaces) {
++    CHECK(manager_type::host_or_workers_of(*space) == nullptr);
+   }
+-  CHECK(helper_threads_once(before.size()) == before);
+ }
+ }  // namespace
+ 
+-TEST_CASE("a memory manager over one GPU starts no host OR helper thread",
++TEST_CASE("a memory manager over one GPU creates no host OR workers",
+           "[host_or][host_or_ownership]")
+ {
+   int count = 0;
+@@ -169,11 +178,11 @@ TEST_CASE("a memory manager over one GPU starts no host OR helper thread",
+   // The last GPU as well as the first: the decision does not depend on which GPU it is.
+   for (auto const device : {0, count - 1}) {
+     CAPTURE(device);
+-    require_no_helper_thread(std::vector{device});
++    require_no_workers(std::vector{device});
+   }
+ }
+ 
+-TEST_CASE("a memory manager over GPUs that all reach each other starts no host OR helper thread",
++TEST_CASE("a memory manager over GPUs that all reach each other creates no host OR workers",
+           "[host_or][host_or_ownership][multi_gpu]")
+ {
+   auto const islands = visible_islands();
+@@ -184,12 +193,12 @@ TEST_CASE("a memory manager over GPUs that all reach each other starts no host O
+     return;
+   }
+   CAPTURE(*island);
+-  require_no_helper_thread(*island);
++  require_no_workers(*island);
+ }
+ 
+ TEST_CASE(
+-  "a memory manager over GPUs in several islands owns the host OR helper threads of all "
+-  "its GPU spaces",
++  "a memory manager over GPUs in several islands owns host OR helper threads on the CPUs of "
++  "the thread that built it",
+   "[host_or][host_or_ownership][multi_gpu]")
+ {
+   auto const islands = visible_islands();
+@@ -197,23 +206,28 @@ TEST_CASE(
+     WARN("every visible GPU reaches every other, or there is one GPU; skipping");
+     return;
+   }
+-  // At most twelve of the calling thread's CPUs: enough for more than one thread per OR.
+-  auto const all_cpus = cpus_of();
+-  if (host_or_workers::thread_budget(all_cpus.size()) < 2) {
++  // At most twelve of this thread's CPUs: fewer than it may use on a large machine, so that a
++  // manager which read the wrong CPUs is told apart, and enough for more than one thread per OR.
++  auto const all_cpus = cpus_of_caller();
++  auto const few      = std::span{all_cpus}.first(std::min<std::size_t>(12, all_cpus.size()));
++  auto const budget   = host_or_workers::thread_budget(few.size());
++  if (budget < 2) {
+     WARN("too few CPUs for a host OR helper thread; skipping");
+     return;
+   }
+-  auto const helper_cpus = std::span{all_cpus}.first(std::min<std::size_t>(12, all_cpus.size()));
+-  auto const budget      = host_or_workers::thread_budget(helper_cpus.size());
+-  REQUIRE(budget >= 2);
+   // One GPU of each island.
+   std::vector<int> devices;
+   for (auto const& members : islands) {
+     devices.push_back(members.front());
+   }
+-  CAPTURE(devices, helper_cpus.size());
+-  auto const before = settled_helper_threads();
+-  auto manager      = make_manager(devices, helper_cpus);
++  CAPTURE(devices, few.size());
++  std::unique_ptr<manager_type> manager;
++  {
++    // As the engine builds its manager while it holds its startup affinity.
++    cucascade::exec::thread_util::scoped_thread_affinity const bound{few};
++    manager = make_manager(devices);
++  }
++  REQUIRE(cpus_of_caller() == all_cpus);
+   // Copied: the addresses are looked up again after the manager is gone.
+   auto const listed = manager->get_memory_spaces_for_tier(Tier::GPU);
+   std::vector<cucascade::memory::memory_space const*> const spaces{listed.begin(), listed.end()};
+@@ -224,17 +238,18 @@ TEST_CASE(
+     CHECK(manager_type::host_or_workers_of(*space) == workers);
+   }
+   CHECK(workers->max_parts() == budget);
+-  auto const running = helper_threads_once(before.size() + budget - 1);
+-  CHECK(running.size() == before.size() + budget - 1);
+-  // The helpers run on the given CPUs only, and starting them left this thread where it was.
+-  for (auto const thread : running) {
+-    if (std::ranges::binary_search(before, thread)) { continue; }
+-    CHECK(std::ranges::includes(helper_cpus, cpus_of(thread)));
+-  }
+-  CHECK(cpus_of() == all_cpus);
++  auto const helpers = helpers_of(*workers);
++  CHECK(helpers.size() == budget - 1);
++  for (auto const& helper : helpers) {
++    CAPTURE(helper.id);
++    CHECK(std::ranges::equal(helper.cpus, few));
++  }
+   manager.reset();
+   for (auto const* space : spaces) {
+     CHECK(manager_type::host_or_workers_of(*space) == nullptr);
+   }
+-  CHECK(helper_threads_once(before.size()) == before);
++  for (auto const& helper : helpers) {
++    CAPTURE(helper.id);
++    CHECK(ended(helper.id));
++  }
+ }
+diff --git a/test/cpp/operator/test_dynamic_filter_accumulation.cpp b/test/cpp/operator/test_dynamic_filter_accumulation.cpp
+index dde58052..8f2fe36c 100644
+--- a/test/cpp/operator/test_dynamic_filter_accumulation.cpp
++++ b/test/cpp/operator/test_dynamic_filter_accumulation.cpp
+@@ -416,7 +416,7 @@ TEST_CASE("publication waits for contributions still queued on every GPU",
+   // "sources": GPU 1 contributes, so the root merges it (fold, source-ready wait, merge, egress).
+   // "root only": only the root contributes, so every other GPU copies the root's array directly
+   // (fold, root-ready wait, egress). With three GPUs, GPU 2 is a target that contributes nothing.
+-  // Without pool grants the same ordering comes from staging on each partial's stream.
++  // Between islands the same ordering holds for the copies to pinned HOST memory.
+   bool const with_sources = GENERATE(true, false);
+   acc::load_accumulation_kernels(static_cast<std::size_t>(gpus));
+   acc::fixture fixture({.devices = static_cast<std::size_t>(gpus)});
+@@ -623,7 +623,7 @@ TEST_CASE("duplicates and retries count once and only the final original ID publ
+   REQUIRE(fixture.channel->snapshot().terminal());
+ }
+ 
+-TEST_CASE("a refused direct scratch allocation uses the smaller bounded HOST workspace",
++TEST_CASE("a publication whose root merge scratch is refused goes through pinned HOST memory",
+           "[dynamic_filter][multi_partition][mgpu][multi_gpu]")
+ {
+   if (!sirius::test::has_gpus(2)) { return; }
+@@ -645,6 +645,7 @@ TEST_CASE("a refused direct scratch allocation uses the smaller bounded HOST wor
+   REQUIRE(counters.accumulations_skipped_admission == 0);
+   REQUIRE(counters.accumulation_publications_finished == 1);
+   REQUIRE(counters.accumulation_publications_host_staged == 1);
++  REQUIRE(counters.accumulation_publications_degraded == 1);
+   REQUIRE(counters.filters_pushed == 2);
+   REQUIRE(fixture.channel->snapshot().terminal());
+   REQUIRE_FALSE(fixture.channel->snapshot().empty());
+diff --git a/test/cpp/operator/test_dynamic_filter_union_transfer.cpp b/test/cpp/operator/test_dynamic_filter_union_transfer.cpp
+index e50cd214..4fec165b 100644
+--- a/test/cpp/operator/test_dynamic_filter_union_transfer.cpp
++++ b/test/cpp/operator/test_dynamic_filter_union_transfer.cpp
+@@ -15,6 +15,8 @@
+  */
+ 
+ #include "dynamic_filter_accumulation_test_utils.hpp"
++#include "memory/host_or.hpp"
++#include "memory/sirius_memory_reservation_manager.hpp"
+ #include "op/dynamic_filter/bloom_sizing.hpp"
+ #include "op/dynamic_filter/detail/accumulated_bloom_builder.hpp"
+ #include "op/dynamic_filter/detail/union_transfer.hpp"
+@@ -176,7 +178,7 @@ bool lacks_gpus(std::size_t devices)
+ 
+ TEST_CASE(
+   "every replica equals the union of the partials for every grouping, contribution and root",
+-  "[dynamic_filter][multi_partition][union_transfer][accumulation_workspace][multi_gpu]")
++  "[dynamic_filter][multi_partition][union_transfer][multi_gpu]")
+ {
+   auto const devices = GENERATE(std::size_t{2}, std::size_t{3}, std::size_t{4});
+   if (lacks_gpus(devices)) { return; }
+@@ -295,6 +297,49 @@ TEST_CASE(
+   acc::require_exact_union(published->filters, expected, 4);
+ }
+ 
++namespace {
++/// Creates a two-key builder on the fixture's GPUs under the grouping `islands`.
++std::optional<builder_type> create_under(acc::fixture const& fixture,
++                                         std::span<std::uint8_t const> islands)
++{
++  return builder_type::try_create(
++    {{0, cudf::data_type{cudf::type_id::INT32}}, {1, cudf::data_type{cudf::type_id::INT64}}},
++    acc::bloom_geometry(8000),
++    fixture.spaces,
++    islands);
++}
++}  // namespace
++
++TEST_CASE("islands with too few or too many ids are rejected and keep no array",
++          "[dynamic_filter][multi_partition][union_transfer]")
++{
++  // The size check does not depend on which GPUs reach each other, so it runs on any machine, one
++  // GPU included.
++  auto const devices = std::min<std::size_t>(4, static_cast<std::size_t>(acc::visible_gpus()));
++  acc::fixture fixture({.devices = devices});
++  auto const baseline = fixture.allocated_bytes();
++  // One id too few and one too many, although neither joins two GPUs.
++  REQUIRE_THROWS_AS(create_under(fixture, std::span{acc::separate_gpus}.first(devices + 1)),
++                    op::detail::accumulation_invariant_error);
++  if (devices > 1) {
++    // No id at all would mean the real islands.
++    REQUIRE_THROWS_AS(create_under(fixture, std::span{acc::separate_gpus}.first(devices - 1)),
++                      op::detail::accumulation_invariant_error);
++  }
++  REQUIRE(fixture.allocated_bytes() == baseline);
++  // The same builder is created and published once the grouping has one id per GPU.
++  auto builder = create_under(fixture, std::span{acc::separate_gpus}.first(devices));
++  REQUIRE(builder);
++  auto const batches   = contribute(*builder, fixture, (1U << devices) - 1);
++  auto const expected  = acc::partial_union(*builder, 2, devices);
++  auto const published = builder->finish(
++    rmm::cuda_device_id{0}, fixture.publication_stream(0), fixture.gpu(0).get_default_allocator());
++  REQUIRE(published);
++  REQUIRE(published->crossed_host == (devices > 1));
++  REQUIRE_FALSE(published->degraded);
++  acc::require_exact_union(published->filters, expected, devices);
++}
++
+ TEST_CASE("islands that join GPUs without mutual pool access are rejected before anything moves",
+           "[dynamic_filter][multi_partition][union_transfer][multi_gpu]")
+ {
+@@ -308,20 +353,10 @@ TEST_CASE("islands that join GPUs without mutual pool access are rejected before
+   }
+   auto const baseline = fixture.allocated_bytes();
+   std::vector<std::uint8_t> const joined(devices, 0);
+-  auto const create = [&](std::span<std::uint8_t const> ids) {
+-    return builder_type::try_create(
+-      {{0, cudf::data_type{cudf::type_id::INT32}}, {1, cudf::data_type{cudf::type_id::INT64}}},
+-      acc::bloom_geometry(8000),
+-      fixture.spaces,
+-      ids);
+-  };
+-  REQUIRE_THROWS_AS(create(joined), op::detail::accumulation_invariant_error);
+-  // One id too few, although it joins no two GPUs.
+-  REQUIRE_THROWS_AS(create(std::span{acc::separate_gpus}.first(devices - 1)),
+-                    op::detail::accumulation_invariant_error);
++  REQUIRE_THROWS_AS(create_under(fixture, joined), op::detail::accumulation_invariant_error);
+   // A refused creation keeps none of the arrays it allocated.
+   REQUIRE(fixture.allocated_bytes() == baseline);
+-  auto builder = create(islands);
++  auto builder = create_under(fixture, islands);
+   REQUIRE(builder);
+   auto const batches   = contribute(*builder, fixture, (1U << devices) - 1);
+   auto const expected  = acc::partial_union(*builder, 2, devices);
+@@ -375,7 +410,7 @@ TEST_CASE("publication reads every partial only after its pending zero fill and
+   acc::require_exact_union(published->filters, expected, devices);
+ }
+ 
+-TEST_CASE("concurrent publications share the host OR workers and stay exact",
++TEST_CASE("concurrent publications from several roots stay exact",
+           "[dynamic_filter][multi_partition][union_transfer][multi_gpu]")
+ {
+   auto const devices = std::min<std::size_t>(4, static_cast<std::size_t>(acc::visible_gpus()));
+@@ -430,6 +465,34 @@ TEST_CASE("concurrent publications share the host OR workers and stay exact",
+   REQUIRE(fixture.allocated_bytes() == baseline);
+ }
+ 
++TEST_CASE("a publication through the host shares its host ORs with its manager's helper threads",
++          "[dynamic_filter][multi_partition][union_transfer][multi_gpu]")
++{
++  auto const devices = std::min<std::size_t>(4, static_cast<std::size_t>(acc::visible_gpus()));
++  if (lacks_gpus(2)) { return; }
++  acc::fixture fixture({.devices = devices});
++  auto* const workers = sirius::memory::sirius_memory_reservation_manager::host_or_workers_of(
++    fixture.spaces[0].get_gpu_space());
++  if (workers == nullptr) {
++    WARN(
++      "the fixture's GPUs form one island, or there are too few CPUs for a helper thread; "
++      "skipping");
++    return;
++  }
++  // Large enough that the host OR of one chunk is split into parts, with every island contributing
++  // so that it has two or more inputs.
++  auto builder         = acc::make_builder(fixture, acc::bloom_geometry(2'097'153), 2);
++  auto const batches   = contribute(builder, fixture, (1U << devices) - 1);
++  auto const expected  = acc::partial_union(builder, 2, devices);
++  auto const before    = workers->shared_jobs();
++  auto const published = builder.finish(
++    rmm::cuda_device_id{0}, fixture.publication_stream(0), fixture.gpu(0).get_default_allocator());
++  REQUIRE(published);
++  REQUIRE(published->crossed_host);
++  REQUIRE(workers->shared_jobs() > before);
++  acc::require_exact_union(published->filters, expected, devices);
++}
++
+ namespace {
+ /// Prints the median time of `finish` over five publications for each size, contribution and
+ /// grouping on the first `devices` GPUs.

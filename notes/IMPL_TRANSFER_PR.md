@@ -629,3 +629,8 @@ PR description drafts: `notes/xfer_pr_descriptions/{1,2,3}.md`. Reproduce the sp
   q21 arm medians 1243.2 now vs 1237.1 in round 1, main 1424.4 vs 1429.8: the 11 ms smaller delta is half main moving, half the arm (within the +-10 ms noise of this protocol; one ABBA block, not two as in round 1).
 - Stack3: 25 x build rc=0 (section "Round 2 / stack3 per-commit builds"); unit gates 753 + 27 fault (2569 head), 777 + 26 (2570 head).
 - Full `pixi run make test` on prod/stack3-2570-on-xfer 6a613171 (wt-stack3): rc=0 (8 shards of 816 cases, 1 failed as expected = pre-existing; context, cuda_fault, fault_mgpu, multi_gpu 170, late_mat). ALL GATES IN (08:54).
+
+## Checkpoint log 6 (round 3: answers REVIEW_TRANSFER_PR_R2.md; 2026-11-29 evening)
+- Start. Old heads kept: `prod/xfer-{1,2,3}-round2` (b76694e0 / 50d92338 / e7c52e04), `prod/s6-round3` cb764adc, `prod/s6-contract-2570-round3` 2c311135; stack3 refs stay; new stack = `prod/stack4-*`.
+- Plan: edit the final tree in $R/wt-xfer (working tree), then re-split into the same 6 commits with `notes/xfer_rebase/round3/split_xfer.py` (messages in `round3/messages/`), run dir `runs/xfer_r3`.
+- D1 checked in code: `SiriusContext::initialize` emplaces `startup_affinity(config_.get_worker_startup_cpus())` (sirius_context.cpp:1028) before it builds the manager (:1059) and the scope lasts to the end of the function -> claim holds -> both `helper_cpus` / `cpus` parameters go; helpers inherit the constructing thread's CPUs.
