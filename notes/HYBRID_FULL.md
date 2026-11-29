@@ -22,3 +22,4 @@
 - 02:34 m2 q16 done (5/17 queries; non-zero rc so far: 0). Resume: rerun bin/drive2.sh
 - 02:44 m2 q21 done (6/17 queries; non-zero rc so far: 0). Resume: rerun bin/drive2.sh
 - 02:52 m2 q2 done (7/17 queries; non-zero rc so far: 0). Resume: rerun bin/drive2.sh
+- 03:02 m2 q12 done (8/17 queries; non-zero rc so far: 0). Resume: rerun bin/drive2.sh
