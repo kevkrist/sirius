@@ -1,4 +1,16 @@
 # HEAD 3acf9c06e7cb5346c8530165f6c2de2296338c03 branch prod/xfer-main
+diff --git a/cmake/sirius-test-sources.cmake b/cmake/sirius-test-sources.cmake
+index 426fba3d..01968a61 100644
+--- a/cmake/sirius-test-sources.cmake
++++ b/cmake/sirius-test-sources.cmake
+@@ -54,6 +54,7 @@ set(TEST_SOURCES
+     test/cpp/creator/test_task_creator_query_state.cpp
+     test/cpp/creator/test_task_creator_schedule_validation.cpp
+     test/cpp/memory/test_host_or.cpp
++    test/cpp/memory/test_host_or_ownership.cpp
+     test/cpp/memory/test_peer_islands.cpp
+     test/cpp/memory/test_pool_peer_access.cpp
+     test/cpp/memory/test_device_transfer.cpp
 diff --git a/docs/super-sirius/dynamic-filters.md b/docs/super-sirius/dynamic-filters.md
 index 0e510973..08317ae6 100644
 --- a/docs/super-sirius/dynamic-filters.md
@@ -980,8 +992,191 @@ index 7f6391ce..7fb2e025 100644
  
    // Session cache for pinned GPU-resident cuVS ANN indexes. Takes the memory
    // manager so an index build can reserve its GPU footprint through Sirius.
+diff --git a/test/cpp/memory/test_host_or.cpp b/test/cpp/memory/test_host_or.cpp
+index 11f92af9..3e184ed2 100644
+--- a/test/cpp/memory/test_host_or.cpp
++++ b/test/cpp/memory/test_host_or.cpp
+@@ -31,16 +31,11 @@
+ #if defined(__linux__)
+ #include <pthread.h>
+ #include <sched.h>
+-#include <unistd.h>
+ #endif
+ 
+ namespace {
+ using sirius::memory::host_or;
+ using sirius::memory::host_or_workers;
+-using sirius::memory::inline_host_or_executor;
+-
+-static_assert(sirius::memory::host_or_executor<host_or_workers>);
+-static_assert(sirius::memory::host_or_executor<inline_host_or_executor>);
+ 
+ std::vector<std::byte> random_bytes(std::size_t size, std::uint32_t seed)
+ {
+@@ -86,12 +81,14 @@ TEST_CASE("host_or equals a byte-wise OR for every size, alignment and input cou
+                             [](std::byte value) { return value == std::byte{0xA5}; }));
+ }
+ 
+-TEST_CASE("host_or_workers budgets a quarter of the hardware threads, between 1 and 8", "[host_or]")
++TEST_CASE("host_or_workers budgets a quarter of the CPUs, between 1 and 8", "[host_or]")
+ {
+   CHECK(host_or_workers::thread_budget(0) == 1);
+   CHECK(host_or_workers::thread_budget(2) == 1);
++  CHECK(host_or_workers::thread_budget(7) == 1);
+   CHECK(host_or_workers::thread_budget(8) == 2);
+   CHECK(host_or_workers::thread_budget(16) == 4);
++  CHECK(host_or_workers::thread_budget(31) == 7);
+   CHECK(host_or_workers::thread_budget(32) == 8);
+   CHECK(host_or_workers::thread_budget(96) == 8);
+ }
+@@ -131,64 +128,107 @@ TEST_CASE("host_or_workers shares its helpers between concurrent submitters", "[
+   CHECK(std::ranges::all_of(calls, [](auto const& count) { return count.load() == rounds; }));
+ }
+ 
+-TEST_CASE("host_or_workers::shared hands out one instance while it is held", "[host_or]")
++TEST_CASE("destroying idle host_or_workers stops and joins the helpers promptly", "[host_or]")
+ {
+-  auto first        = host_or_workers::shared();
+-  auto const second = host_or_workers::shared();
+-  CHECK(first == second);
+-  CHECK(first->max_parts() == host_or_workers::thread_budget(std::thread::hardware_concurrency()));
+-  std::atomic<int> calls{0};
+-  first->run(first->max_parts(), [&](unsigned) noexcept { calls.fetch_add(1); });
+-  CHECK(calls.load() == static_cast<int>(first->max_parts()));
++  using clock = std::chrono::steady_clock;
++  // Helpers that never saw a job, helpers that just finished one, and helpers that have been idle
++  // since.
++  auto const idle = GENERATE(
++    std::chrono::milliseconds{-1}, std::chrono::milliseconds{0}, std::chrono::milliseconds{20});
++  CAPTURE(idle.count());
++  auto workers = std::make_unique<host_or_workers>(8);
++  if (idle.count() >= 0) {
++    std::atomic<int> calls{0};
++    workers->run(8, [&](unsigned) noexcept { calls.fetch_add(1); });
++    REQUIRE(calls.load() == 8);
++    std::this_thread::sleep_for(idle);
++  }
++  auto const started = clock::now();
++  workers.reset();
++  CHECK(clock::now() - started < std::chrono::seconds{1});
+ }
+ 
+-TEST_CASE("inline_host_or_executor runs every part on the calling thread", "[host_or]")
++#if defined(__linux__)
++namespace {
++/// The CPUs the calling thread may run on.
++cpu_set_t affinity_of_caller()
+ {
+-  inline_host_or_executor executor;
+-  CHECK(executor.max_parts() == 1);
+-  std::vector<unsigned> order;
+-  auto const caller = std::this_thread::get_id();
+-  executor.run(3, [&](unsigned part) noexcept {
+-    CHECK(std::this_thread::get_id() == caller);
+-    order.push_back(part);
+-  });
+-  CHECK(order == std::vector<unsigned>{0, 1, 2});
++  cpu_set_t cpus;
++  CPU_ZERO(&cpus);
++  REQUIRE(pthread_getaffinity_np(pthread_self(), sizeof(cpus), &cpus) == 0);
++  return cpus;
+ }
+ 
+-#if defined(__linux__)
+-TEST_CASE("host_or_workers helpers run on the CPUs of the thread that starts them", "[host_or]")
++/// The first two CPUs of @p cpus, or fewer if it has fewer.
++std::vector<int> first_two(cpu_set_t const& cpus)
+ {
+-  cpu_set_t process;
+-  CPU_ZERO(&process);
+-  REQUIRE(sched_getaffinity(getpid(), sizeof(process), &process) == 0);
+-  // Two CPUs of the process: fewer than it may use, and more than one.
+-  cpu_set_t two;
+-  CPU_ZERO(&two);
+-  for (int cpu = 0; cpu < CPU_SETSIZE && CPU_COUNT(&two) < 2; ++cpu) {
+-    if (CPU_ISSET(cpu, &process)) { CPU_SET(cpu, &two); }
++  std::vector<int> two;
++  for (int cpu = 0; cpu < CPU_SETSIZE && two.size() < 2; ++cpu) {
++    if (CPU_ISSET(cpu, &cpus)) { two.push_back(cpu); }
++  }
++  return two;
++}
++
++/// Runs jobs on @p workers until a helper took a part and requires every helper that did to run
++/// on exactly the CPUs of @p want.
++void require_helpers_on(host_or_workers& workers, std::span<int const> want)
++{
++  cpu_set_t wanted;
++  CPU_ZERO(&wanted);
++  for (auto const cpu : want) {
++    CPU_SET(cpu, &wanted);
+   }
+-  if (CPU_COUNT(&two) < 2) { return; }
+-  std::unique_ptr<host_or_workers> workers;
+-  std::jthread{[&] {
+-    REQUIRE(pthread_setaffinity_np(pthread_self(), sizeof(two), &two) == 0);
+-    workers = std::make_unique<host_or_workers>(3);
+-  }}.join();
+   auto const caller = std::this_thread::get_id();
+-  std::atomic<bool> helper_on_two{false};
+   std::atomic<int> helped{0};
++  std::atomic<int> elsewhere{0};
+   // Parts that outlast a helper's wake-up, so that helpers take some.
+   for (int round = 0; round < 50 && helped.load() == 0; ++round) {
+-    workers->run(3, [&](unsigned) noexcept {
++    workers.run(workers.max_parts(), [&](unsigned) noexcept {
+       std::this_thread::sleep_for(std::chrono::milliseconds{2});
+       if (std::this_thread::get_id() == caller) { return; }
+       cpu_set_t mine;
+       CPU_ZERO(&mine);
+       (void)pthread_getaffinity_np(pthread_self(), sizeof(mine), &mine);
+-      helper_on_two.store(CPU_EQUAL(&mine, &two));
++      if (!CPU_EQUAL(&mine, &wanted)) { elsewhere.fetch_add(1); }
+       helped.fetch_add(1);
+     });
+   }
+   REQUIRE(helped.load() > 0);
+-  CHECK(helper_on_two.load());
++  CHECK(elsewhere.load() == 0);
++}
++}  // namespace
++
++TEST_CASE(
++  "host_or_workers helpers started without a CPU list run on the CPUs of the thread that "
++  "starts them",
++  "[host_or]")
++{
++  // Two CPUs of the process: fewer than it may use, and more than one.
++  auto const two = first_two(affinity_of_caller());
++  if (two.size() < 2) { return; }
++  std::unique_ptr<host_or_workers> workers;
++  std::jthread{[&] {
++    cpu_set_t bound;
++    CPU_ZERO(&bound);
++    CPU_SET(two[0], &bound);
++    CPU_SET(two[1], &bound);
++    REQUIRE(pthread_setaffinity_np(pthread_self(), sizeof(bound), &bound) == 0);
++    workers = std::make_unique<host_or_workers>(3);
++  }}.join();
++  require_helpers_on(*workers, two);
++}
++
++TEST_CASE(
++  "host_or_workers helpers started with a CPU list run only on those CPUs and leave the "
++  "starting thread where it was",
++  "[host_or]")
++{
++  auto const before = affinity_of_caller();
++  auto const two    = first_two(before);
++  if (two.size() < 2 || CPU_COUNT(&before) < 3) { return; }
++  host_or_workers workers{3, two};
++  auto const after = affinity_of_caller();
++  CHECK(CPU_EQUAL(&before, &after));
++  require_helpers_on(workers, two);
+ }
+ #endif
 diff --git a/test/cpp/operator/dynamic_filter_accumulation_test_utils.hpp b/test/cpp/operator/dynamic_filter_accumulation_test_utils.hpp
-index 8ce60582..6d13a529 100644
+index 8ce60582..b57ffc12 100644
 --- a/test/cpp/operator/dynamic_filter_accumulation_test_utils.hpp
 +++ b/test/cpp/operator/dynamic_filter_accumulation_test_utils.hpp
 @@ -17,7 +17,6 @@
@@ -1048,16 +1243,17 @@ index 8ce60582..6d13a529 100644
  
  inline constexpr std::size_t mib = std::size_t{1} << 20;
  
-@@ -292,14 +255,13 @@ void wait_until(Predicate done, std::chrono::milliseconds timeout = std::chrono:
+@@ -291,15 +254,15 @@ void wait_until(Predicate done, std::chrono::milliseconds timeout = std::chrono:
+   }
  }
  
- /**
+-/**
 - * @brief Number of visible GPUs.
 - */
--/**
-- * @brief Island ids that put every GPU in an island of its own, as on a machine without peer
+ /**
+  * @brief Island ids that put every GPU in an island of its own, as on a machine without peer
 - * access; pass the first `n` to `builder_access::options::islands`.
-+ * @brief Island ids that put every GPU in an island of its own, as on a machine without peer access; pass the first `n` to `make_builder` or `accumulated_bloom_builder::try_create`.
++ * access; pass the first `n` to `make_builder` or `accumulated_bloom_builder::try_create`.
   */
  inline constexpr std::array<std::uint8_t, 8> separate_gpus{0, 1, 2, 3, 4, 5, 6, 7};
  
@@ -1067,7 +1263,7 @@ index 8ce60582..6d13a529 100644
  [[nodiscard]] inline int visible_gpus()
  {
    int count = 0;
-@@ -777,16 +739,19 @@ inline bool publish_behind_gates(fixture const& owner,
+@@ -777,16 +740,19 @@ inline bool publish_behind_gates(fixture const& owner,
  
  /**
   * @brief Builds a diagnostic accumulator using the fixture's two integer columns.
@@ -1089,8 +1285,651 @@ index 8ce60582..6d13a529 100644
    REQUIRE(result);
    return std::move(*result);
  }
+diff --git a/test/cpp/operator/test_dynamic_filter_accumulation.cpp b/test/cpp/operator/test_dynamic_filter_accumulation.cpp
+index fd98d588..dde58052 100644
+--- a/test/cpp/operator/test_dynamic_filter_accumulation.cpp
++++ b/test/cpp/operator/test_dynamic_filter_accumulation.cpp
+@@ -2065,18 +2065,22 @@ TEST_CASE("local-only publication moves nothing and allocates no transfer worksp
+   auto batch          = fixture.make_batch(0, 0, 64);
+   acc::add_to_builder(builder, fixture, batch);
+   auto const expected = acc::partial_union(builder, 2, 1);
+-  op::detail::union_report workspace;
+-  auto result = acc::builder_access::finish(builder,
+-                                            rmm::cuda_device_id{0},
+-                                            fixture.publication_stream(0),
+-                                            fixture.gpu(0).get_default_allocator(),
+-                                            {.report = &workspace});
++  auto const before   = fixture.allocated_bytes();
++  auto* host          = fixture.spaces[0]
++                 .get_host_staging_space()
++                 .get_memory_resource_of<cucascade::memory::Tier::HOST>();
++  REQUIRE(host);
++  auto const host_before = host->get_total_allocated_bytes();
++  auto const host_peak   = host->get_peak_total_allocated_bytes();
++  auto result            = builder.finish(
++    rmm::cuda_device_id{0}, fixture.publication_stream(0), fixture.gpu(0).get_default_allocator());
+   REQUIRE(result);
+-  REQUIRE(result->route == op::detail::accumulated_bloom_builder::publication_route::NONE);
++  REQUIRE_FALSE(result->crossed_host);
+   REQUIRE_FALSE(result->degraded);
+   acc::require_exact_union(result->filters, expected, 1);
+-  REQUIRE(workspace.host_window_bytes == 0);
+-  REQUIRE(workspace.device_scratch_bytes == std::vector<std::size_t>{0});
++  REQUIRE(host->get_total_allocated_bytes() == host_before);
++  REQUIRE(host->get_peak_total_allocated_bytes() == host_peak);
++  REQUIRE(fixture.allocated_bytes() == before);
+ }
+ 
+ TEST_CASE("merge scratch uses the unused task reservation and returns its excess",
+@@ -2088,43 +2092,35 @@ TEST_CASE("merge scratch uses the unused task reservation and returns its excess
+   acc::fixture fixture({.devices = 2});
+   if (!separate && !acc::has_pool_access(fixture.spaces)) { return; }
+   auto const geometry = acc::bloom_geometry(8000);
+-  auto builder        = acc::make_builder(fixture, geometry);
+-  auto batch          = fixture.make_batch(1, 0, 100);
++  auto builder        = acc::make_builder(
++    fixture,
++    geometry,
++    2,
++    separate ? std::span{acc::separate_gpus}.first(2) : std::span<std::uint8_t const>{});
++  auto batch = fixture.make_batch(1, 0, 100);
+   acc::add_to_builder(builder, fixture, batch);
+   auto const expected = acc::partial_union(builder, 2, 2);
+   auto const before   = fixture.allocated_bytes();
+   auto const stream   = fixture.publication_stream(0);
+   auto& allocator     = fixture.allocator(0);
+-  op::detail::union_report workspace;
+   {
+     acc::task_reservation task{fixture.gpu(0), mib, stream};
+     rmm::device_buffer live{mib - 256, stream, fixture.gpu(0).get_default_allocator()};
+     auto const tracked  = allocator.get_allocated_bytes(stream);
+     auto const reserved = allocator.get_total_reserved_bytes();
+     auto filters =
+-      acc::builder_access::finish(builder,
+-                                  rmm::cuda_device_id{0},
+-                                  stream,
+-                                  fixture.gpu(0).get_default_allocator(),
+-                                  {.islands = separate ? std::span{acc::separate_gpus}.first(2)
+-                                                       : std::span<std::uint8_t const>{},
+-                                   .report  = &workspace});
++      builder.finish(rmm::cuda_device_id{0}, stream, fixture.gpu(0).get_default_allocator());
+     REQUIRE(filters);
++    REQUIRE(filters->crossed_host == separate);
++    REQUIRE_FALSE(filters->degraded);
+     // GPUs in one island merge through the root's scratch; separate GPUs take no device scratch.
+     auto const scratch =
+       separate ? 0
+                : op::detail::tracked_replica_allocation_bytes(acc::merge_scratch_bytes(geometry));
+-    REQUIRE(workspace.device_scratch_bytes == std::vector<std::size_t>{scratch, 0});
+     REQUIRE(allocator.get_peak_allocated_bytes(stream) == tracked + scratch);
+     REQUIRE(allocator.get_allocated_bytes(stream) == tracked);
+     REQUIRE(allocator.get_total_reserved_bytes() == reserved);
+     REQUIRE(fixture.allocated_bytes()[0] == before[0] + mib);
+-    auto* host = fixture.spaces[0]
+-                   .get_host_staging_space()
+-                   .get_memory_resource_of<cucascade::memory::Tier::HOST>();
+-    REQUIRE(geometry.chunk_bytes < host->get_block_size());
+-    // One contributing GPU is passed through the host: one block for each of the two chunks.
+-    REQUIRE(workspace.host_window_bytes == (separate ? 2 * host->get_block_size() : 0));
+     acc::require_exact_union(filters->filters, expected, 2);
+   }
+   REQUIRE(fixture.allocated_bytes() == before);
+diff --git a/test/cpp/operator/test_dynamic_filter_accumulation_fault.cpp b/test/cpp/operator/test_dynamic_filter_accumulation_fault.cpp
+index 35f4764d..ada3b921 100644
+--- a/test/cpp/operator/test_dynamic_filter_accumulation_fault.cpp
++++ b/test/cpp/operator/test_dynamic_filter_accumulation_fault.cpp
+@@ -79,7 +79,7 @@ TEST_CASE("accumulated publication faults drain all registered streams and retai
+   acc::fixture fixture({.devices = 2});
+   if (!point.staged && !acc::has_pool_access(fixture.spaces)) { return; }
+   auto const geometry = acc::bloom_geometry(2'097'153);
+-  auto builder        = acc::make_builder(fixture, geometry);
++  auto builder        = acc::make_builder(fixture, geometry, 2, islands_of(point, 2));
+   auto first          = fixture.make_batch(0, 0, 100);
+   auto second         = fixture.make_batch(1, 1000, 100);
+   acc::add_to_builder(builder, fixture, first);
+@@ -94,11 +94,9 @@ TEST_CASE("accumulated publication faults drain all registered streams and retai
+     fault injection{
+       point.operation, cudaErrorInvalidValue, point.skip, nullptr, std::chrono::milliseconds{80}};
+     try {
+-      (void)acc::builder_access::finish(builder,
+-                                        rmm::cuda_device_id{0},
+-                                        fixture.publication_stream(0),
+-                                        fixture.gpu(0).get_default_allocator(),
+-                                        {.islands = islands_of(point, 2)});
++      (void)builder.finish(rmm::cuda_device_id{0},
++                           fixture.publication_stream(0),
++                           fixture.gpu(0).get_default_allocator());
+       FAIL("the publication CUDA failure must escape");
+     } catch (sirius::op::detail::accumulation_cuda_error const& error) {
+       REQUIRE(error.code() == cudaErrorInvalidValue);
+@@ -162,9 +160,10 @@ TEST_CASE(
+   CAPTURE(point.operation, point.skip, point.staged);
+   acc::fixture fixture({.devices = 2});
+   if (!point.staged && !acc::has_pool_access(fixture.spaces)) { return; }
+-  auto builder = acc::make_builder(fixture, acc::bloom_geometry(2'097'153));
+-  auto first   = fixture.make_batch(0, 0, 100);
+-  auto second  = fixture.make_batch(1, 1000, 100);
++  auto builder =
++    acc::make_builder(fixture, acc::bloom_geometry(2'097'153), 2, islands_of(point, 2));
++  auto first  = fixture.make_batch(0, 0, 100);
++  auto second = fixture.make_batch(1, 1000, 100);
+   acc::add_to_builder(builder, fixture, first);
+   acc::add_to_builder(builder, fixture, second);
+   auto const expected = acc::partial_union(builder, 2, 2);
+@@ -172,17 +171,14 @@ TEST_CASE(
+   {
+     fault injection{
+       point.operation, cudaSuccess, point.skip, nullptr, std::chrono::milliseconds{80}};
+-    published = acc::builder_access::finish(builder,
+-                                            rmm::cuda_device_id{0},
+-                                            fixture.publication_stream(0),
+-                                            fixture.gpu(0).get_default_allocator(),
+-                                            {.islands = islands_of(point, 2)});
++    published = builder.finish(rmm::cuda_device_id{0},
++                               fixture.publication_stream(0),
++                               fixture.gpu(0).get_default_allocator());
+     REQUIRE(injection.consumed());
+     REQUIRE_FALSE(injection.invalid_join());
+   }
+   REQUIRE(published);
+-  using route = sirius::op::detail::accumulated_bloom_builder::publication_route;
+-  REQUIRE(published->route == (point.staged ? route::HOST : route::PEER));
++  REQUIRE(published->crossed_host == point.staged);
+   REQUIRE_FALSE(published->degraded);
+   acc::require_exact_union(published->filters, expected, 2);
+ }
+@@ -198,7 +194,7 @@ TEST_CASE("a held upload does not stop the other leaders' uploads or the next do
+   // Three chunks per key: later chunks reuse the window slots of the held upload's chunk.
+   auto const geometry = acc::bloom_geometry(2'097'153);
+   REQUIRE(geometry.chunks_per_key() == 3);
+-  auto builder = acc::make_builder(fixture, geometry);
++  auto builder = acc::make_builder(fixture, geometry, 2, std::span{acc::separate_gpus}.first(3));
+   std::vector<acc::batch_ptr> batches;
+   for (int device = 0; device < 3; ++device) {
+     batches.push_back(fixture.make_batch(device, std::int64_t{1000} * device, 100));
+@@ -211,7 +207,6 @@ TEST_CASE("a held upload does not stop the other leaders' uploads or the next do
+   REQUIRE(host);
+   auto const host_before = host->get_total_allocated_bytes();
+   auto const baseline    = fixture.allocated_bytes();
+-  sirius::op::detail::union_report workspace;
+   std::optional<sirius::op::detail::accumulated_bloom_builder::publication> published;
+   {
+     // Three inputs download the first two chunks (six batches) before the first host OR, so the
+@@ -219,12 +214,9 @@ TEST_CASE("a held upload does not stop the other leaders' uploads or the next do
+     fault injection{
+       fault::enqueue_copy_batch, cudaSuccess, 6, nullptr, std::chrono::milliseconds{200}};
+     rmm::cuda_set_device_raii guard{rmm::cuda_device_id{0}};
+-    published = acc::builder_access::finish(
+-      builder,
+-      rmm::cuda_device_id{0},
+-      fixture.publication_stream(0),
+-      fixture.gpu(0).get_default_allocator(),
+-      {.islands = std::span{acc::separate_gpus}.first(3), .report = &workspace});
++    published = builder.finish(rmm::cuda_device_id{0},
++                               fixture.publication_stream(0),
++                               fixture.gpu(0).get_default_allocator());
+     REQUIRE(injection.consumed());
+     REQUIRE_FALSE(injection.invalid_join());
+     // While it was held: the other two leaders' uploads of that chunk and the three downloads of
+@@ -232,17 +224,9 @@ TEST_CASE("a held upload does not stop the other leaders' uploads or the next do
+     REQUIRE(injection.submissions_during_delay() >= 5);
+   }
+   REQUIRE(published);
+-  using route = sirius::op::detail::accumulated_bloom_builder::publication_route;
+-  REQUIRE(published->route == route::HOST);
++  REQUIRE(published->crossed_host);
++  REQUIRE_FALSE(published->degraded);
+   acc::require_exact_union(published->filters, expected, 3);
+-  auto const block = host->get_block_size();
+-  // Two chunks in flight, each with three input slots and one output slot.
+-  REQUIRE(workspace.window_chunks == 2);
+-  REQUIRE(workspace.host_inputs == 3);
+-  REQUIRE(workspace.host_window_bytes ==
+-          2 * 4 * ((geometry.chunk_bytes + block - 1) / block) * block);
+-  REQUIRE(std::ranges::all_of(workspace.device_scratch_bytes,
+-                              [](std::size_t bytes) { return bytes == 0; }));
+   REQUIRE(host->get_total_allocated_bytes() == host_before);
+   REQUIRE(fixture.allocated_bytes() == baseline);
+ }
+@@ -257,8 +241,8 @@ TEST_CASE(
+   CAPTURE(one_chunk_fits);
+   acc::fixture fixture({.devices = 2});
+   auto const geometry = acc::bloom_geometry(8000);
+-  auto builder        = acc::make_builder(fixture, geometry);
+-  auto batch          = fixture.make_batch(1, 0, 100);
++  auto builder = acc::make_builder(fixture, geometry, 2, std::span{acc::separate_gpus}.first(2));
++  auto batch   = fixture.make_batch(1, 0, 100);
+   acc::add_to_builder(builder, fixture, batch);
+   auto const expected = acc::partial_union(builder, 2, 2);
+   std::array<std::array<std::vector<std::byte>, 2>, 2> before;
+@@ -279,16 +263,12 @@ TEST_CASE(
+   auto remaining         = host->allocate_multiple_blocks(host->get_available_memory() - keep);
+   auto const baseline    = fixture.allocated_bytes();
+   auto const host_before = host->get_total_allocated_bytes();
+-  sirius::op::detail::union_report workspace;
+   std::optional<sirius::op::detail::accumulated_bloom_builder::publication> result;
+   {
+     fault injection{fault::enqueue_copy_batch, cudaErrorInvalidValue, 1000};
+-    result = acc::builder_access::finish(
+-      builder,
+-      rmm::cuda_device_id{0},
+-      fixture.publication_stream(0),
+-      fixture.gpu(0).get_default_allocator(),
+-      {.islands = std::span{acc::separate_gpus}.first(2), .report = &workspace});
++    result = builder.finish(rmm::cuda_device_id{0},
++                            fixture.publication_stream(0),
++                            fixture.gpu(0).get_default_allocator());
+     REQUIRE_FALSE(injection.consumed());
+     REQUIRE_FALSE(injection.invalid_join());
+     if (!one_chunk_fits) { REQUIRE(injection.observed_stream_count() == 0); }
+@@ -298,14 +278,13 @@ TEST_CASE(
+   REQUIRE(cudaStreamQuery(fixture.publication_stream(0).get()) == cudaSuccess);
+   if (one_chunk_fits) {
+     REQUIRE(result);
++    // Room for one of the two chunks in flight.
+     REQUIRE(result->degraded);
+-    REQUIRE(workspace.window_chunks == 1);
+-    REQUIRE(workspace.host_window_bytes == slot);
++    REQUIRE(result->crossed_host);
+     acc::require_exact_union(result->filters, expected, 2);
+     return;
+   }
+   REQUIRE_FALSE(result);
+-  REQUIRE(workspace.host_window_bytes == 0);
+   for (std::size_t key = 0; key < 2; ++key) {
+     for (int device = 0; device < 2; ++device) {
+       auto const partial = builder.inspect_partial(key, rmm::cuda_device_id{device});
+@@ -410,23 +389,23 @@ TEST_CASE("a publication that moves nothing submits no copy and allocates nothin
+   }
+   auto const expected = acc::partial_union(builder, 2, devices);
+   auto const before   = fixture.allocated_bytes();
+-  sirius::op::detail::union_report workspace;
++  auto* host          = fixture.spaces[0]
++                 .get_host_staging_space()
++                 .get_memory_resource_of<cucascade::memory::Tier::HOST>();
++  REQUIRE(host);
++  auto const host_before = host->get_total_allocated_bytes();
+   std::optional<sirius::op::detail::accumulated_bloom_builder::publication> published;
+   {
+     fault injection{copy, cudaErrorInvalidValue};
+-    published = acc::builder_access::finish(builder,
+-                                            rmm::cuda_device_id{0},
+-                                            fixture.publication_stream(0),
+-                                            fixture.gpu(0).get_default_allocator(),
+-                                            {.report = &workspace});
++    published = builder.finish(rmm::cuda_device_id{0},
++                               fixture.publication_stream(0),
++                               fixture.gpu(0).get_default_allocator());
+     REQUIRE_FALSE(injection.consumed());
+   }
+   REQUIRE(published);
+-  using route = sirius::op::detail::accumulated_bloom_builder::publication_route;
+-  REQUIRE(published->route == route::NONE);
+-  REQUIRE(workspace.host_window_bytes == 0);
+-  REQUIRE(std::ranges::all_of(workspace.device_scratch_bytes,
+-                              [](std::size_t bytes) { return bytes == 0; }));
++  REQUIRE_FALSE(published->crossed_host);
++  REQUIRE_FALSE(published->degraded);
++  REQUIRE(host->get_total_allocated_bytes() == host_before);
+   REQUIRE(fixture.allocated_bytes() == before);
+   acc::require_exact_union(published->filters, expected, devices);
+ }
+diff --git a/test/cpp/operator/test_dynamic_filter_union_transfer.cpp b/test/cpp/operator/test_dynamic_filter_union_transfer.cpp
+index e0ad8152..e50cd214 100644
+--- a/test/cpp/operator/test_dynamic_filter_union_transfer.cpp
++++ b/test/cpp/operator/test_dynamic_filter_union_transfer.cpp
+@@ -44,7 +44,6 @@ namespace acc      = sirius::test::accumulation;
+ namespace op       = sirius::op;
+ namespace ut       = sirius::test::unite;
+ using builder_type = op::detail::accumulated_bloom_builder;
+-using route        = builder_type::publication_route;
+ 
+ /// `islands` with every member of the islands selected by `divide` moved to an island of its own.
+ template <class Divide>
+@@ -88,32 +87,32 @@ op::detail::accumulated_bloom_geometry geometry_of(std::size_t blocks, std::size
+ }
+ 
+ /// A builder over `blocks.size()` arrays of `blocks[0]` Bloom blocks each, with the keys of the
+-/// fixture's batches.
+-builder_type make_builder(acc::fixture const& fixture, std::span<std::size_t const> blocks)
++/// fixture's batches, that publishes under the grouping `islands`; empty for the real one.
++builder_type make_builder(acc::fixture const& fixture,
++                          std::span<std::size_t const> blocks,
++                          std::span<std::uint8_t const> islands = {})
+ {
+   REQUIRE(std::ranges::all_of(blocks, [&](auto count) { return count == blocks[0]; }));
+-  return acc::make_builder(fixture, geometry_of(blocks[0], blocks.size()), blocks.size());
++  return acc::make_builder(fixture, geometry_of(blocks[0], blocks.size()), blocks.size(), islands);
+ }
+ 
+-/// What `unite` must report for a publication of `blocks.size()` arrays under one grouping.
+-ut::expected_workspace expect_workspace(std::span<std::uint8_t const> islands,
+-                                        unsigned mask,
+-                                        std::size_t root,
+-                                        std::span<std::size_t const> blocks,
+-                                        std::size_t host_block)
++/// Whether a publication of `blocks.size()` arrays under one grouping copies through the host.
++bool crosses_host(std::span<std::uint8_t const> islands,
++                  unsigned mask,
++                  std::size_t root,
++                  std::span<std::size_t const> blocks,
++                  std::size_t host_block)
+ {
+   auto const geometry = geometry_of(blocks[0], blocks.size());
+   std::vector<op::detail::union_shape> const shapes(
+     blocks.size(), op::detail::union_shape{geometry.raw_bytes, geometry.chunk_bytes});
+-  return ut::expect_workspace(islands, mask, root, shapes, host_block);
++  return ut::expect_workspace(islands, mask, root, shapes, host_block).host_inputs != 0;
+ }
+ 
+-/// The route a publication with workspace `expected` took.
+-route route_of(ut::expected_workspace const& expected)
++/// The first `devices` of `acc::separate_gpus` if `separate`, else no grouping: the real islands.
++std::span<std::uint8_t const> grouping(bool separate, std::size_t devices)
+ {
+-  if (!expected.moves) { return route::NONE; }
+-  if (expected.islands == 1) { return route::PEER; }
+-  return expected.peer_copies ? route::PEER_AND_HOST : route::HOST;
++  return separate ? std::span{acc::separate_gpus}.first(devices) : std::span<std::uint8_t const>{};
+ }
+ 
+ /// Adds one batch of distinct rows on every GPU whose bit is set in `mask`.
+@@ -131,17 +130,17 @@ std::vector<acc::batch_ptr> contribute(builder_type& builder,
+   return batches;
+ }
+ 
+-/// Publishes one builder under one grouping and checks the union, the route and the workspace.
++/// Publishes one builder under one grouping and checks the union, whether it crossed the host and
++/// that no workspace is left allocated.
+ void publish_and_check(acc::fixture const& fixture,
+                        std::span<std::size_t const> blocks,
+                        std::span<std::uint8_t const> islands,
+                        unsigned mask,
+-                       std::size_t root,
+-                       bool inline_or)
++                       std::size_t root)
+ {
+   auto const devices = fixture.spaces.size();
+-  CAPTURE(devices, ut::describe(islands), mask, root, inline_or, blocks.size(), blocks[0]);
+-  auto builder        = make_builder(fixture, blocks);
++  CAPTURE(devices, ut::describe(islands), mask, root, blocks.size(), blocks[0]);
++  auto builder        = make_builder(fixture, blocks, islands);
+   auto const batches  = contribute(builder, fixture, mask);
+   auto const expected = acc::partial_union(builder, blocks.size(), devices);
+   auto* host          = fixture.spaces[root]
+@@ -150,23 +149,18 @@ void publish_and_check(acc::fixture const& fixture,
+   REQUIRE(host);
+   auto const host_before = host->get_total_allocated_bytes();
+   auto const baseline    = fixture.allocated_bytes();
+-  auto const workspace   = expect_workspace(islands, mask, root, blocks, host->get_block_size());
+-  op::detail::union_report report;
+   std::optional<builder_type::publication> published;
+   {
+     auto const device = static_cast<int>(root);
+     rmm::cuda_set_device_raii guard{rmm::cuda_device_id{device}};
+-    published =
+-      acc::builder_access::finish(builder,
+-                                  rmm::cuda_device_id{device},
+-                                  fixture.publication_stream(device),
+-                                  fixture.gpu(device).get_default_allocator(),
+-                                  {.islands = islands, .inline_or = inline_or, .report = &report});
++    published = builder.finish(rmm::cuda_device_id{device},
++                               fixture.publication_stream(device),
++                               fixture.gpu(device).get_default_allocator());
+   }
+   REQUIRE(published);
+   REQUIRE_FALSE(published->degraded);
+-  REQUIRE(published->route == route_of(workspace));
+-  REQUIRE(ut::workspace_difference(report, workspace) == "");
++  REQUIRE(published->crossed_host ==
++          crosses_host(islands, mask, root, blocks, host->get_block_size()));
+   REQUIRE(host->get_total_allocated_bytes() == host_before);
+   REQUIRE(fixture.allocated_bytes() == baseline);
+   acc::require_exact_union(published->filters, expected, devices);
+@@ -196,9 +190,7 @@ TEST_CASE(
+     for (std::size_t root = 0; root < devices; ++root) {
+       for (auto const& islands : topologies(fixture, root)) {
+         for (unsigned mask = 0; mask < (1U << devices); ++mask) {
+-          // The inline executor differs only where the host ORs: with several contributing islands.
+-          publish_and_check(fixture, blocks, islands, mask, root, false);
+-          if (keys == 2) { publish_and_check(fixture, blocks, islands, mask, root, true); }
++          publish_and_check(fixture, blocks, islands, mask, root);
+         }
+       }
+     }
+@@ -220,17 +212,15 @@ TEST_CASE("the union is exact for arrays from one chunk to many",
+     for (auto const root : {std::size_t{0}, devices - 1}) {
+       for (auto const& islands : topologies(fixture, root)) {
+         for (auto const mask : {all, 1U << root, all & ~(1U << root), 1U << (devices - 1 - root)}) {
+-          publish_and_check(fixture, blocks, islands, mask, root, blocks.front() % 2 == 0);
++          publish_and_check(fixture, blocks, islands, mask, root);
+         }
+       }
+     }
+   }
+ }
+ 
+-TEST_CASE(
+-  "refused root merge scratch publishes through the host and keeps the other islands' "
+-  "peer copies",
+-  "[dynamic_filter][multi_partition][union_transfer][multi_gpu]")
++TEST_CASE("refused root merge scratch publishes the exact union through the host",
++          "[dynamic_filter][multi_partition][union_transfer][multi_gpu]")
+ {
+   auto const devices = GENERATE(std::size_t{2}, std::size_t{4});
+   if (lacks_gpus(devices)) { return; }
+@@ -250,30 +240,26 @@ TEST_CASE(
+   auto refusing_task =
+     op::detail::scoped_replica_reservation::try_acquire(fixture.gpu(0), 256, stream);
+   REQUIRE(refusing_task);
+-  op::detail::union_report report;
+-  auto const published = acc::builder_access::finish(
+-    builder, rmm::cuda_device_id{0}, stream, refusing_task->allocator(), {.report = &report});
++  auto* host = fixture.spaces[0]
++                 .get_host_staging_space()
++                 .get_memory_resource_of<cucascade::memory::Tier::HOST>();
++  REQUIRE(host);
++  auto const host_before = host->get_total_allocated_bytes();
++  auto const published = builder.finish(rmm::cuda_device_id{0}, stream, refusing_task->allocator());
+   refusing_task.reset();
+   REQUIRE(published);
++  // GPUs 0 and 1 became islands of their own and exchange through the host.
+   REQUIRE(published->degraded);
+-  REQUIRE(report.degraded);
+-  // GPUs 0 and 1 became islands of their own; a second real island still merges by peer copies.
+-  bool const other_island_merges = devices == 4 && islands[2] == islands[3];
+-  REQUIRE(published->route == (other_island_merges ? route::PEER_AND_HOST : route::HOST));
+-  REQUIRE(report.device_scratch_bytes[0] == 0);
+-  REQUIRE(report.device_scratch_bytes[1] == 0);
+-  if (other_island_merges) {
+-    REQUIRE(report.islands == 3);
+-    REQUIRE(report.host_inputs == 3);
+-    REQUIRE(report.device_scratch_bytes[2] + report.device_scratch_bytes[3] ==
+-            op::detail::tracked_replica_allocation_bytes(acc::merge_scratch_bytes(geometry)));
+-  }
++  REQUIRE(published->crossed_host);
++  REQUIRE(host->get_total_allocated_bytes() == host_before);
+   REQUIRE(fixture.allocated_bytes() == baseline);
+   acc::require_exact_union(published->filters, expected, devices);
+ }
+ 
+-TEST_CASE("a refused scratch lease on another island's leader moves only that island to the host",
+-          "[dynamic_filter][multi_partition][union_transfer][multi_gpu]")
++TEST_CASE(
++  "a refused scratch lease on another island's leader publishes the exact union through "
++  "the host",
++  "[dynamic_filter][multi_partition][union_transfer][multi_gpu]")
+ {
+   if (lacks_gpus(4)) { return; }
+   acc::fixture fixture({.devices = 4});
+@@ -287,27 +273,24 @@ TEST_CASE("a refused scratch lease on another island's leader moves only that is
+   auto const batches  = contribute(builder, fixture, 0b1111);
+   auto const expected = acc::partial_union(builder, 2, 4);
+   auto const baseline = fixture.allocated_bytes();
+-  op::detail::union_report report;
++  auto* host          = fixture.spaces[0]
++                 .get_host_staging_space()
++                 .get_memory_resource_of<cucascade::memory::Tier::HOST>();
++  REQUIRE(host);
++  auto const host_before = host->get_total_allocated_bytes();
+   std::optional<builder_type::publication> published;
+   {
+     // GPU 2 leads the second island; with its space fully reserved its scratch lease is refused.
+     auto const hog = fixture.gpu(2).make_reservation_or_null(fixture.reservable(2));
+     REQUIRE(hog);
+-    published = acc::builder_access::finish(builder,
+-                                            rmm::cuda_device_id{0},
+-                                            fixture.publication_stream(0),
+-                                            fixture.gpu(0).get_default_allocator(),
+-                                            {.report = &report});
++    published = builder.finish(rmm::cuda_device_id{0},
++                               fixture.publication_stream(0),
++                               fixture.gpu(0).get_default_allocator());
+   }
+   REQUIRE(published);
+   REQUIRE(published->degraded);
+-  REQUIRE(published->route == route::PEER_AND_HOST);
+-  REQUIRE(report.islands == 3);
+-  REQUIRE(report.host_inputs == 3);
+-  REQUIRE(
+-    report.device_scratch_bytes ==
+-    std::vector<std::size_t>{
+-      op::detail::tracked_replica_allocation_bytes(acc::merge_scratch_bytes(geometry)), 0, 0, 0});
++  REQUIRE(published->crossed_host);
++  REQUIRE(host->get_total_allocated_bytes() == host_before);
+   REQUIRE(fixture.allocated_bytes() == baseline);
+   acc::require_exact_union(published->filters, expected, 4);
+ }
+@@ -323,22 +306,27 @@ TEST_CASE("islands that join GPUs without mutual pool access are rejected before
+     WARN("every fixture GPU reaches every other; skipping");
+     return;
+   }
+-  auto builder        = acc::make_builder(fixture, acc::bloom_geometry(8000));
+-  auto const batches  = contribute(builder, fixture, (1U << devices) - 1);
+-  auto const expected = acc::partial_union(builder, 2, devices);
++  auto const baseline = fixture.allocated_bytes();
+   std::vector<std::uint8_t> const joined(devices, 0);
+-  auto const finish = [&](std::span<std::uint8_t const> grouping) {
+-    return acc::builder_access::finish(builder,
+-                                       rmm::cuda_device_id{0},
+-                                       fixture.publication_stream(0),
+-                                       fixture.gpu(0).get_default_allocator(),
+-                                       {.islands = grouping});
++  auto const create = [&](std::span<std::uint8_t const> ids) {
++    return builder_type::try_create(
++      {{0, cudf::data_type{cudf::type_id::INT32}}, {1, cudf::data_type{cudf::type_id::INT64}}},
++      acc::bloom_geometry(8000),
++      fixture.spaces,
++      ids);
+   };
+-  REQUIRE_THROWS_AS(finish(joined), op::detail::accumulation_invariant_error);
+-  REQUIRE_THROWS_AS(finish(std::span{joined}.first(devices - 1)),
++  REQUIRE_THROWS_AS(create(joined), op::detail::accumulation_invariant_error);
++  // One id too few, although it joins no two GPUs.
++  REQUIRE_THROWS_AS(create(std::span{acc::separate_gpus}.first(devices - 1)),
+                     op::detail::accumulation_invariant_error);
+-  REQUIRE(acc::partial_union(builder, 2, devices) == expected);
+-  auto const published = finish({});
++  // A refused creation keeps none of the arrays it allocated.
++  REQUIRE(fixture.allocated_bytes() == baseline);
++  auto builder = create(islands);
++  REQUIRE(builder);
++  auto const batches   = contribute(*builder, fixture, (1U << devices) - 1);
++  auto const expected  = acc::partial_union(*builder, 2, devices);
++  auto const published = builder->finish(
++    rmm::cuda_device_id{0}, fixture.publication_stream(0), fixture.gpu(0).get_default_allocator());
+   REQUIRE(published);
+   acc::require_exact_union(published->filters, expected, devices);
+ }
+@@ -368,7 +356,7 @@ TEST_CASE("publication reads every partial only after its pending zero fill and
+     acc::enqueue_delay(fixture.task_stream(static_cast<int>(device)),
+                        std::chrono::milliseconds{60});
+   }
+-  auto builder = acc::make_builder(fixture, geometry);
++  auto builder = acc::make_builder(fixture, geometry, 2, grouping(separate, devices));
+   std::vector<decltype(batches.front()->to_read_only())> sources;
+   for (std::size_t device = 0; device < devices; ++device) {
+     auto const id = static_cast<int>(device);
+@@ -378,13 +366,8 @@ TEST_CASE("publication reads every partial only after its pending zero fill and
+                                 rmm::cuda_device_id{id},
+                                 fixture.task_stream(id)));
+   }
+-  auto const published =
+-    acc::builder_access::finish(builder,
+-                                rmm::cuda_device_id{0},
+-                                fixture.publication_stream(0),
+-                                fixture.gpu(0).get_default_allocator(),
+-                                {.islands = separate ? std::span{acc::separate_gpus}.first(devices)
+-                                                     : std::span<std::uint8_t const>{}});
++  auto const published = builder.finish(
++    rmm::cuda_device_id{0}, fixture.publication_stream(0), fixture.gpu(0).get_default_allocator());
+   for (std::size_t device = 0; device < devices; ++device) {
+     fixture.task_stream(static_cast<int>(device)).sync();
+   }
+@@ -410,7 +393,10 @@ TEST_CASE("concurrent publications share the host OR workers and stay exact",
+     std::vector<std::vector<acc::batch_ptr>> inputs;
+     std::vector<std::vector<std::vector<std::byte>>> expected;
+     for (std::size_t index = 0; index < publications; ++index) {
+-      builders.push_back(acc::make_builder(fixture, geometry));
++      // Half of them with every GPU in its own island, so that the host ORs as many inputs as
++      // there are GPUs.
++      builders.push_back(
++        acc::make_builder(fixture, geometry, 2, grouping(index % 2 == 0, devices)));
+       inputs.push_back(contribute(builders.back(), fixture, (1U << devices) - 1));
+       expected.push_back(acc::partial_union(builders.back(), 2, devices));
+     }
+@@ -420,19 +406,13 @@ TEST_CASE("concurrent publications share the host OR workers and stay exact",
+       std::vector<std::jthread> threads;
+       for (std::size_t index = 0; index < publications; ++index) {
+         threads.emplace_back([&, index] {
+-          // Every thread publishes from another root with a stream of its own; half of them with
+-          // every GPU in its own island, so that the host ORs as many inputs as there are GPUs.
++          // Every thread publishes from another root with a stream of its own.
+           auto const root = static_cast<int>(index % devices);
+           try {
+             rmm::cuda_set_device_raii guard{rmm::cuda_device_id{root}};
+             rmm::cuda_stream stream{rmm::cuda_stream::flags::non_blocking};
+-            published[index] = acc::builder_access::finish(
+-              builders[index],
+-              rmm::cuda_device_id{root},
+-              stream,
+-              fixture.gpu(root).get_default_allocator(),
+-              {.islands = index % 2 == 0 ? std::span{acc::separate_gpus}.first(devices)
+-                                         : std::span<std::uint8_t const>{}});
++            published[index] = builders[index].finish(
++              rmm::cuda_device_id{root}, stream, fixture.gpu(root).get_default_allocator());
+           } catch (std::exception const& error) {
+             failures[index] = error.what();
+           }
+@@ -467,21 +447,17 @@ void print_finish_times(std::size_t devices, std::vector<int> const& megabyte_si
+       for (bool const separate : {false, true}) {
+         std::vector<double> times;
+         for (int round = 0; round < 6; ++round) {
+-          auto builder       = make_builder(fixture, blocks);
++          auto builder       = make_builder(fixture, blocks, grouping(separate, devices));
+           auto const batches = contribute(builder, fixture, mask);
+           for (std::size_t device = 0; device < devices; ++device) {
+             // Publication is timed without the pending zero fill of the arrays.
+             REQUIRE(builder.inspect_partial(0, rmm::cuda_device_id{static_cast<int>(device)}));
+           }
+           auto const started   = std::chrono::steady_clock::now();
+-          auto const published = acc::builder_access::finish(
+-            builder,
+-            rmm::cuda_device_id{0},
+-            fixture.publication_stream(0),
+-            fixture.gpu(0).get_default_allocator(),
+-            {.islands = separate ? std::span{acc::separate_gpus}.first(devices)
+-                                 : std::span<std::uint8_t const>{}});
+-          auto const elapsed = std::chrono::steady_clock::now() - started;
++          auto const published = builder.finish(rmm::cuda_device_id{0},
++                                                fixture.publication_stream(0),
++                                                fixture.gpu(0).get_default_allocator());
++          auto const elapsed   = std::chrono::steady_clock::now() - started;
+           REQUIRE(published);
+           // The first round warms up streams, kernels and pinned pages.
+           if (round != 0) {
 diff --git a/test/cpp/operator/test_dynamic_filter_unite.cpp b/test/cpp/operator/test_dynamic_filter_unite.cpp
-index 949dc045..7bc330c8 100644
+index 949dc045..8bc0421c 100644
 --- a/test/cpp/operator/test_dynamic_filter_unite.cpp
 +++ b/test/cpp/operator/test_dynamic_filter_unite.cpp
 @@ -77,6 +77,13 @@ std::vector<std::uint8_t> split_pairs(std::array<bool, 2> split)
@@ -1235,7 +2074,7 @@ index 949dc045..7bc330c8 100644
      CHECK(report->window_chunks == 2);
      CHECK(report->host_window_bytes == 2 * expected.window_slots * slot);
      CHECK(report->device_scratch_bytes == expected.device_scratch_bytes);
-@@ -229,6 +235,65 @@ TEST_CASE("the workspace of four GPUs in two pairs and of four separate GPUs, sp
+@@ -229,6 +235,121 @@ TEST_CASE("the workspace of four GPUs in two pairs and of four separate GPUs, sp
    }
  }
  
@@ -1298,10 +2137,66 @@ index 949dc045..7bc330c8 100644
 +  CHECK(data.difference(want) == "");
 +}
 +
++TEST_CASE(
++  "a pinned pool with room for one chunk slot holds one chunk in flight; with less unite "
++  "refuses and a later call completes the union",
++  "[dynamic_filter][unite][multi_gpu]")
++{
++  if (lacks_gpus(2)) { return; }
++  bool const one_slot_fits = GENERATE(true, false);
++  auto* const no_workers   = static_cast<sirius::memory::host_or_workers*>(nullptr);
++  sirius::memory::host_or_workers workers{4};
++  auto* const or_workers = GENERATE(true, false) ? &workers : no_workers;
++  CAPTURE(one_slot_fits, or_workers != nullptr);
++  acc::fixture fixture({.devices = 2});
++  // Three chunks, so that two would be in flight. Only GPU 1 contributes, each GPU is an island:
++  // its chunks pass through the host in one slot per chunk in flight.
++  constexpr std::size_t chunk = 256 * kib;
++  constexpr unsigned mask     = 0b10;
++  std::vector<std::uint8_t> const separate{0, 1};
++  ut::gpu_arrays data{fixture, {{2 * chunk + 32, chunk}}, 8};
++  auto* const host    = data.host(0);
++  auto const block    = host->get_block_size();
++  auto const slot     = (chunk + block - 1) / block * block;
++  auto const want     = data.expected(mask);
++  auto const baseline = fixture.allocated_bytes();
++  data.reset(mask);
++  {
++    auto const reserved = host->reserve_upto(host->get_available_memory());
++    REQUIRE(reserved);
++    auto const taken       = host->allocate_multiple_blocks(host->get_available_memory() -
++                                                      (one_slot_fits ? slot : slot - block));
++    auto const host_before = host->get_total_allocated_bytes();
++    auto const report      = data.unite(separate, mask, 0, or_workers);
++    CHECK(host->get_total_allocated_bytes() == host_before);
++    CHECK(fixture.allocated_bytes() == baseline);
++    if (one_slot_fits) {
++      REQUIRE(report);
++      CHECK(report->degraded);
++      CHECK(report->islands == 2);
++      CHECK(report->host_inputs == 1);
++      CHECK(report->window_chunks == 1);
++      CHECK(report->host_window_bytes == slot);
++      CHECK(report->device_scratch_bytes == std::vector<std::size_t>{0, 0});
++      CHECK(data.streams_idle());
++      CHECK(data.difference(want) == "");
++      return;
++    }
++    REQUIRE_FALSE(report);
++  }
++  // The refused call changed no array: with the pinned pool free again the union completes.
++  auto const report = data.unite(separate, mask, 0, or_workers);
++  REQUIRE(report);
++  CHECK_FALSE(report->degraded);
++  CHECK(report->window_chunks == 2);
++  CHECK(report->host_window_bytes == 2 * slot);
++  CHECK(data.difference(want) == "");
++}
++
  TEST_CASE("unite stays exact when device scratch and pinned memory are refused together",
            "[dynamic_filter][unite][multi_gpu]")
  {
-@@ -245,10 +310,12 @@ TEST_CASE("unite stays exact when device scratch and pinned memory are refused t
+@@ -245,11 +366,13 @@ TEST_CASE("unite stays exact when device scratch and pinned memory are refused t
    constexpr std::size_t largest = 1536 * kib;
    ut::gpu_arrays data{fixture, mixed_shapes(largest), 4242};
    sirius::memory::host_or_workers workers{4};
@@ -1309,16 +2204,18 @@ index 949dc045..7bc330c8 100644
 -  auto const block      = host->get_block_size();
 -  auto const slot       = (largest + block - 1) / block * block;
 -  auto const root_pair  = root / 2;
+-  auto const other_pair = 1 - root_pair;
 +  // Odd combinations run their host ORs on the calling thread alone.
 +  auto* const or_workers = (refuse + root) % 2 == 0 ? &workers : nullptr;
 +  auto* const host       = data.host(root);
 +  auto const block       = host->get_block_size();
 +  auto const slot        = (largest + block - 1) / block * block;
 +  auto const root_pair   = root / 2;
-   auto const other_pair = 1 - root_pair;
++  auto const other_pair  = 1 - root_pair;
    for (unsigned mask : {0b1111U, 0b0101U, 0b1010U, 0b0110U, 0b0001U, 0b1000U, 0b1100U, 0b0011U}) {
      CAPTURE(refuse, root, mask);
-@@ -299,7 +366,7 @@ TEST_CASE("unite stays exact when device scratch and pinned memory are refused t
+     auto const contributes = [&](std::size_t member) { return (mask >> member & 1U) != 0; };
+@@ -299,7 +422,7 @@ TEST_CASE("unite stays exact when device scratch and pinned memory are refused t
          taken = host->allocate_multiple_blocks(host->get_available_memory() - 5 * slot);
        }
        auto const host_before = host->get_total_allocated_bytes();
@@ -1327,7 +2224,7 @@ index 949dc045..7bc330c8 100644
        CHECK(host->get_total_allocated_bytes() == host_before);
      }
      refusing_task.reset();
-@@ -323,7 +390,7 @@ TEST_CASE(
+@@ -323,7 +446,7 @@ TEST_CASE(
    constexpr std::size_t threads = 6;
    constexpr std::size_t rounds  = 40;
    constexpr unsigned everyone   = 0b1111;
@@ -1336,7 +2233,7 @@ index 949dc045..7bc330c8 100644
    std::vector<std::string> failures(threads);
    {
      std::vector<std::jthread> callers;
-@@ -335,7 +402,7 @@ TEST_CASE(
+@@ -335,7 +458,7 @@ TEST_CASE(
            for (std::size_t round = 0; round < rounds; ++round) {
              auto const& islands = groupings[(index + round) % groupings.size()];
              data.reset(everyone);
@@ -1457,3 +2354,248 @@ index 392da895..8449ff04 100644
    }
  
    /**
+diff --git a/test/cpp/pipeline/test_in_task_publication.cpp b/test/cpp/pipeline/test_in_task_publication.cpp
+index 9f697702..da2c343f 100644
+--- a/test/cpp/pipeline/test_in_task_publication.cpp
++++ b/test/cpp/pipeline/test_in_task_publication.cpp
+@@ -799,7 +799,7 @@ TEST_CASE(
+     } else {
+       REQUIRE(published);
+       REQUIRE(published->degraded);
+-      REQUIRE(published->route == builder_type::publication_route::HOST);
++      REQUIRE(published->crossed_host);
+       acc::require_exact_union(published->filters, expected, 2);
+     }
+   }
+diff --git a/test/cpp/memory/test_host_or_ownership.cpp b/test/cpp/memory/test_host_or_ownership.cpp
+new file mode 100644
+index 00000000..c032deb4
+--- /dev/null
++++ b/test/cpp/memory/test_host_or_ownership.cpp
+@@ -0,0 +1,226 @@
++/*
++ * Copyright 2026, Sirius Contributors.
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *     http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++/**
++ * @file test_host_or_ownership.cpp
++ * @brief Tests of when a `sirius_memory_reservation_manager` starts host OR helper threads: only
++ * for GPUs in two or more islands, the one case in which a publication ORs on the host.
++ */
++
++#include "catch.hpp"
++#include "memory/host_or.hpp"
++#include "memory/peer_islands.hpp"
++#include "memory/sirius_memory_reservation_manager.hpp"
++
++#include <cuda_runtime_api.h>
++
++#include <cucascade/memory/common.hpp>
++#include <cucascade/memory/config.hpp>
++#include <cucascade/memory/memory_space.hpp>
++#include <sched.h>
++#include <sys/types.h>
++
++#include <algorithm>
++#include <chrono>
++#include <cstddef>
++#include <filesystem>
++#include <fstream>
++#include <memory>
++#include <span>
++#include <string>
++#include <thread>
++#include <vector>
++
++namespace {
++using cucascade::memory::Tier;
++using sirius::memory::host_or_workers;
++using manager_type = sirius::memory::sirius_memory_reservation_manager;
++
++/// The ids of this process's threads named as `host_or_workers` names its helpers, in order.
++std::vector<pid_t> helper_threads()
++{
++  std::vector<pid_t> threads;
++  std::error_code ignored;
++  for (std::filesystem::directory_iterator task{"/proc/self/task", ignored}, end;
++       !ignored && task != end;
++       task.increment(ignored)) {
++    // A thread that exited since the listing has no name to read.
++    std::string name;
++    std::getline(std::ifstream{task->path() / "comm"}, name);
++    if (name == "host-or") { threads.push_back(std::stoi(task->path().filename().string())); }
++  }
++  std::ranges::sort(threads);
++  return threads;
++}
++
++/// `helper_threads` once it holds @p count threads or two seconds passed: a helper names itself
++/// only after it started.
++std::vector<pid_t> helper_threads_once(std::size_t count)
++{
++  auto const deadline = std::chrono::steady_clock::now() + std::chrono::seconds{2};
++  auto threads        = helper_threads();
++  while (threads.size() != count && std::chrono::steady_clock::now() < deadline) {
++    std::this_thread::sleep_for(std::chrono::milliseconds{1});
++    threads = helper_threads();
++  }
++  return threads;
++}
++
++/// The CPUs the thread @p thread may run on; the calling thread for 0.
++std::vector<int> cpus_of(pid_t thread = 0)
++{
++  cpu_set_t set;
++  CPU_ZERO(&set);
++  REQUIRE(sched_getaffinity(thread, sizeof(set), &set) == 0);
++  std::vector<int> cpus;
++  for (int cpu = 0; cpu < CPU_SETSIZE; ++cpu) {
++    if (CPU_ISSET(cpu, &set)) { cpus.push_back(cpu); }
++  }
++  return cpus;
++}
++
++/// A manager with one small GPU space on each of @p devices and nothing else.
++std::unique_ptr<manager_type> make_manager(std::span<int const> devices,
++                                           std::span<int const> helper_cpus = {})
++{
++  std::vector<cucascade::memory::memory_space_config> configs;
++  for (auto const device : devices) {
++    cucascade::memory::gpu_memory_space_config config;
++    config.device_id       = device;
++    config.memory_capacity = 16ULL << 20;
++    configs.emplace_back(config);
++  }
++  return std::make_unique<manager_type>(configs, helper_cpus);
++}
++
++/// The visible GPUs grouped by island, found with a manager over all of them that is gone again
++/// when this returns.
++std::vector<std::vector<int>> visible_islands()
++{
++  int count = 0;
++  REQUIRE(cudaGetDeviceCount(&count) == cudaSuccess);
++  std::vector<int> devices(static_cast<std::size_t>(count));
++  for (int device = 0; device < count; ++device) {
++    devices[static_cast<std::size_t>(device)] = device;
++  }
++  auto const probe = make_manager(devices);
++  auto const ids   = sirius::memory::peer_islands(probe->get_memory_spaces_for_tier(Tier::GPU));
++  std::vector<std::vector<int>> islands;
++  for (std::size_t index = 0; index < ids.size(); ++index) {
++    if (ids[index] >= islands.size()) { islands.resize(ids[index] + std::size_t{1}); }
++    islands[ids[index]].push_back(
++      probe->get_memory_spaces_for_tier(Tier::GPU)[index]->get_device_id());
++  }
++  return islands;
++}
++
++/// Requires that building a manager over @p devices starts no helper thread.
++void require_no_helper_thread(std::span<int const> devices)
++{
++  auto const before = helper_threads();
++  auto const cpus   = cpus_of();
++  {
++    auto const manager = make_manager(devices);
++    for (auto const* space : manager->get_memory_spaces_for_tier(Tier::GPU)) {
++      CHECK(manager_type::host_or_workers_of(*space) == nullptr);
++    }
++    // Long enough for a helper started by mistake to name itself.
++    std::this_thread::sleep_for(std::chrono::milliseconds{50});
++    CHECK(helper_threads() == before);
++    CHECK(cpus_of() == cpus);
++  }
++  CHECK(helper_threads() == before);
++}
++}  // namespace
++
++TEST_CASE("a memory manager over one GPU starts no host OR helper thread",
++          "[host_or][host_or_ownership]")
++{
++  int count = 0;
++  REQUIRE(cudaGetDeviceCount(&count) == cudaSuccess);
++  REQUIRE(count > 0);
++  // The last GPU as well as the first: the decision does not depend on which GPU it is.
++  for (auto const device : {0, count - 1}) {
++    CAPTURE(device);
++    require_no_helper_thread(std::vector{device});
++  }
++}
++
++TEST_CASE("a memory manager over GPUs that all reach each other starts no host OR helper thread",
++          "[host_or][host_or_ownership][multi_gpu]")
++{
++  auto const islands = visible_islands();
++  auto const island =
++    std::ranges::find_if(islands, [](auto const& members) { return members.size() >= 2; });
++  if (island == islands.end()) {
++    WARN("no two visible GPUs reach each other's pools; skipping");
++    return;
++  }
++  CAPTURE(*island);
++  require_no_helper_thread(*island);
++}
++
++TEST_CASE(
++  "a memory manager over GPUs in several islands owns the host OR helper threads of all "
++  "its GPU spaces",
++  "[host_or][host_or_ownership][multi_gpu]")
++{
++  auto const islands = visible_islands();
++  if (islands.size() < 2) {
++    WARN("every visible GPU reaches every other, or there is one GPU; skipping");
++    return;
++  }
++  // At most twelve of the calling thread's CPUs: enough for more than one thread per OR.
++  auto const all_cpus = cpus_of();
++  if (host_or_workers::thread_budget(all_cpus.size()) < 2) {
++    WARN("too few CPUs for a host OR helper thread; skipping");
++    return;
++  }
++  auto const helper_cpus = std::span{all_cpus}.first(std::min<std::size_t>(12, all_cpus.size()));
++  auto const budget      = host_or_workers::thread_budget(helper_cpus.size());
++  REQUIRE(budget >= 2);
++  // One GPU of each island.
++  std::vector<int> devices;
++  for (auto const& members : islands) {
++    devices.push_back(members.front());
++  }
++  CAPTURE(devices, helper_cpus.size());
++  auto const before = helper_threads();
++  auto manager      = make_manager(devices, helper_cpus);
++  // Copied: the addresses are looked up again after the manager is gone.
++  auto const listed = manager->get_memory_spaces_for_tier(Tier::GPU);
++  std::vector<cucascade::memory::memory_space const*> const spaces{listed.begin(), listed.end()};
++  REQUIRE(spaces.size() == devices.size());
++  auto* const workers = manager_type::host_or_workers_of(*spaces.front());
++  REQUIRE(workers != nullptr);
++  for (auto const* space : spaces) {
++    CHECK(manager_type::host_or_workers_of(*space) == workers);
++  }
++  CHECK(workers->max_parts() == budget);
++  auto const running = helper_threads_once(before.size() + budget - 1);
++  CHECK(running.size() == before.size() + budget - 1);
++  // The helpers run on the given CPUs only, and starting them left this thread where it was.
++  for (auto const thread : running) {
++    if (std::ranges::binary_search(before, thread)) { continue; }
++    CHECK(std::ranges::includes(helper_cpus, cpus_of(thread)));
++  }
++  CHECK(cpus_of() == all_cpus);
++  manager.reset();
++  for (auto const* space : spaces) {
++    CHECK(manager_type::host_or_workers_of(*space) == nullptr);
++  }
++  CHECK(helper_threads() == before);
++}

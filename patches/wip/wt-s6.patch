@@ -1,4 +1,96 @@
 # HEAD 61ba7debff02bd41dfb011a9c70b3336502a77d5 branch prod/s6
+diff --git a/docs/super-sirius/memory-management.md b/docs/super-sirius/memory-management.md
+index ee9bc82f..410f67a1 100644
+--- a/docs/super-sirius/memory-management.md
++++ b/docs/super-sirius/memory-management.md
+@@ -163,17 +163,26 @@ Early Probe Activation (see [Task Creator](task-creator.md#early-probe-activatio
+ ```
+ used(g)   = capacity(g) - available(g)                      live reservations + resident data
+ stop(g)   = downgrade_stop_fraction(g) * capacity(g)        from the space's configuration
+-demand(g) = sum over the build batches whose partition is placed on g:
+-              batch bytes, if the batch is not resident on g yet
+-            + 2 x batch bytes   (concatenated output + hash table with its working set)
+-            (a batch of an unpinned partition is charged to every GPU)
++demand(g) = 3 x the bytes the build PARTITION routed to the partitions placed on g
++            (1 x to land on g + 2 x for the concatenated output and the hash table with its working set;
++             an unpinned partition is charged to every GPU)
+ 
+ admitted  <=>  used(g) + demand(g) <= stop(g)  for every GPU g
+ ```
+ 
+-`demand` is the Build-Progress Demand. The whole band between the stop and trigger thresholds (20% of capacity with the defaults 0.6 and 0.8) then remains for early probe output before ordinary downgrading even starts; beyond it the existing reservation and downgrade rules apply unchanged. The rule is the same for joins with and without a Publication Plan and uses no estimate of the probe side. The sum runs over every build batch of the join, wherever it is: a batch still waiting in the build CONCAT's input repository is read there, and a batch a CONCAT task has claimed is counted from the bytes the CONCAT records at the claim (`sirius_physical_concat::claimed_input_bytes`), charged as not resident because its residency can no longer be read. A batch's demand therefore does not shrink while its CONCAT runs or after its output is deposited, although part of it has by then turned into usage; the rule errs towards refusing. No hash table is built while a join can still be activated early, so no batch has to be dropped from the sum. The number of copies is an internal constant (`build_copies` in `src/op/early_probe_activation.hpp`). The other inputs are the join's partition placement and each GPU space's `get_available_memory()`; the capacity and the stop threshold come from Sirius's configuration of the space because cuCascade does not expose them (`get_max_memory()` is the reservation limit, not the capacity). A batch that a writer holds (the downgrade executor during a spill copy, for example) cannot be measured without blocking: that reading decides nothing and the join is measured again at the next request. If a query runs on a GPU that has no memory space or no configuration, no join of that query is activated early.
++`demand` is the Build-Progress Demand. The whole band between the stop and trigger thresholds (20% of capacity with the defaults 0.6 and 0.8) then remains for early probe output before ordinary downgrading even starts; beyond it the existing reservation and downgrade rules apply unchanged. The rule is the same for joins with and without a Publication Plan and uses no estimate of the probe side.
+ 
+-Memory Admission is decided once per join, by the first complete reading after every other condition holds. A refusal is final: the join is closed with verdict `memory_refused` and starts its probe side by Ordinary Probe Activation. There is no timer and no memory-release notification, and reading the rule again on every later request would repeat a scan of the build's batches under the join's mutex for a join that is short of memory. An activation is not revoked.
++**Where the build's bytes come from.** The build PARTITION keeps a routing record (`sirius_physical_partition::routing_record`): when a task deposits its output, it adds each batch's decoded size (`get_uncompressed_data_size_in_bytes()`) to the partition the batch is routed to, before the batch becomes visible downstream. After Build Layout Completion the record is final, so the demand is a fixed number per join: it does not depend on when the join is asked, on whether the build CONCAT has claimed a batch, on a batch having been moved to host memory, or on a lock held on a batch. Memory Admission reads no batch and no repository. A routed batch whose size could not be read is recorded as the largest size, which no GPU admits.
++
++**Residency is not read.** Every routed byte is charged its landing, whether or not it is on its GPU now. A build batch waiting for its CONCAT is idle repository data, the first thing the downgrade executor moves to host memory, so its residency at the moment of the reading says nothing about where it is when its CONCAT runs. Bytes that are on the GPU at the reading are also part of `used(g)`, so the rule counts them twice: it is too strict by at most the build bytes GPU g holds at that moment, and never too lenient. No hash table is built while a join can still be activated early, so no byte has to be dropped from the sum.
++
++The number of copies is an internal constant (`build_copies` in `src/op/early_probe_activation.hpp`). The other inputs are the join's partition placement and each GPU space's `get_available_memory()`; the capacity and the stop threshold come from Sirius's configuration of the space because cuCascade does not expose them (`get_max_memory()` is the reservation limit, not the capacity). If a query runs on a GPU that has no memory space or no configuration, no join of that query is activated early.
++
++Memory Admission is decided once per join, by one reading at the first request that finds every other condition true. A refusal is final: the join is closed with verdict `memory_refused` and starts its probe side by Ordinary Probe Activation. There is no timer and no memory-release notification; the demand no longer changes, so reading the rule again could only wait for other work to release memory. An activation is not revoked.
++
++**A failed query.** A pipeline also counts as finished when its query fails, for example after a build PARTITION task ran out of memory for good, and that task has deposited nothing. Build Layout Completion therefore requires that every input the build PARTITION's tasks claimed has been routed (`routing_record::input_routed()`). Otherwise the join stays at `build_layout_pending` and is never activated early, instead of being admitted for a build that looks empty.
++
++The `[early_probe]` log line (see [Task Creator](task-creator.md#early-probe-activation)) reports the reading on the GPU that decided it, the one with the least `stop(g) - used(g) - demand(g)`: its device ID, its `demand(g)`, and its `stop(g) - used(g)`, which is negative when that GPU is already above its stop threshold. The join was admitted exactly when the demand on that line does not exceed the room on it.
+ 
+ The rule bounds the build only. It does not reserve anything: two joins evaluated at the same moment are each admitted against the same free memory, and the early probe output itself is limited by the ordinary reservation and downgrade rules alone.
+ 
+diff --git a/docs/super-sirius/operators.md b/docs/super-sirius/operators.md
+index ecb7c585..d1263760 100644
+--- a/docs/super-sirius/operators.md
++++ b/docs/super-sirius/operators.md
+@@ -579,6 +579,7 @@ Complex join keys are materialized into columns before this description is const
+ - **Projected sizing:** aggregate fanout can latch a projected input size under a `PARTIAL`
+   ingress; measurements floor the projection. See
+   [data management](data-management.md#runtime-data-size-estimation).
++- **Routing record:** `routing()` returns what the operator's tasks have claimed and routed so far: the decoded bytes deposited into each destination (added before the batches become visible downstream), the number of claimed inputs, and the number of inputs whose whole output has been deposited. The record does not change with what later happens to a routed batch. Early Probe Activation reads Build Layout Completion and the build's bytes from it (see [memory management](memory-management.md#memory-admission-of-early-probe-activation)).
+ - **Dynamic filters:** on a hash join's build input, `hash_join_partition_observer` records arrivals, certifies before claims, contributes before building the output on every layout (before scatter on the hash path), publishes after the output is built and before deposit, and always leaves the join's publication session Terminal on finalization. See [build filter construction](dynamic-filters.md#build-filter-construction).
+ 
+ ### `sirius_physical_build_filter` — `BUILD_FILTER`
+diff --git a/docs/super-sirius/task-creator.md b/docs/super-sirius/task-creator.md
+index 29e0aa69..6cc9401f 100644
+--- a/docs/super-sirius/task-creator.md
++++ b/docs/super-sirius/task-creator.md
+@@ -131,12 +131,12 @@ While its hint would wait for the build, the join asks `early_probe_activation::
+ | Condition | Read from |
+ |---|---|
+ | The join is eligible (fixed before the query starts) | build-first hash join with a build CONCAT, neither MARK nor a Right-Family Join; the internal mode allows it |
+-| Build Layout Completion | the build PARTITION's pipeline has finished |
++| Build Layout Completion | the build PARTITION's pipeline has finished and every input its tasks claimed has been routed (`sirius_physical_partition::routing()`); a pipeline that finished because its query failed does not qualify |
+ | The join's own Publication Session is Terminal | `dynamic_filter_publication_session::terminal()` |
+ | The Channel of every Started Consumer is Terminal, or that Consumer's pipeline has finished | `sirius_dynamic_filter_set::terminal()` |
+ | Memory Admission | see [Memory Management](memory-management.md#memory-admission-of-early-probe-activation) |
+ 
+-The claim succeeds at most once; the hint then names the probe producer for that one request and the build producer for every later one, as before. A deposited build closes the claim for good (`close`), so Ordinary Probe Activation always remains available: a join that is never activated early behaves exactly as without this feature. The conditions are evaluated afresh on every request that reaches the join while it waits for its build, under the join's `op_state_mutex`. The first four are lock-free reads. Memory Admission is read when the others hold, once unless a writer holds a build batch at that moment: it takes the mutex of the build CONCAT's input repository, a shared try-lock on each batch waiting there, and the build CONCAT's operator mutex, one at a time, always after `op_state_mutex`; its cost is linear in the number of waiting build batches. A refusal closes the claim for good; a reading that could not read a batch is repeated at the next request.
++The claim succeeds at most once; the hint then names the probe producer for that one request and the build producer for every later one, as before. A deposited build closes the claim for good (`close`), so Ordinary Probe Activation always remains available: a join that is never activated early behaves exactly as without this feature. The conditions are evaluated afresh on every request that reaches the join while it waits for its build, under the join's `op_state_mutex`. Until the build PARTITION's pipeline has finished, an evaluation takes no lock (`sirius_pipeline::is_pipeline_finished()` and both `terminal()` reads are lock-free). From then on each evaluation copies the build PARTITION's routing record under that operator's routing mutex, always after `op_state_mutex`; PARTITION tasks hold that mutex only to update the record and never call into the join while holding it. Memory Admission is read once, at the first evaluation that finds the other conditions true, from that copy and each GPU space's available memory: it reads no batch and no repository, so its cost is linear in the number of partitions and GPUs. A refusal closes the claim for good.
+ 
+ **Started Consumers.** The Consumers (scans and filter operators) that naming the probe producer can start before any lower build-first hash join activates its own probe side. `started_consumers` walks from the probe producer through every operator's input ports; at a build-first hash join it follows only the build side, because that join's probe side starts later, by the join's own activation. Every other operator is followed through all its ports. A hash join that was never told which side starts first is treated like every other operator. This may list a Consumer that in fact starts later, which can only delay an activation; it never omits one. The rule replaces "all Relevant Producers are Terminal": a join that publishes into a scan below a lower join of its own probe subtree shares that Channel with the lower join, which cannot become Terminal before this join has started its probe side.
+ 
+@@ -146,7 +146,7 @@ The claim succeeds at most once; the hint then names the probe producer for that
+ 
+ **Internal mode.** `operator_params::early_probe` (`off`, `filter_joins`, `all_joins`; default `all_joins`) is engine-owned and has no YAML key. For ablation it can be changed per session with `SET sirius_test_early_probe_activation = '<mode>'`, which exists only under `SIRIUS_ENABLE_TEST_OPTIONS=1`. `filter_joins` restricts the feature to joins with an enabled Publication Plan.
+ 
+-**Observability.** One INFO line per armed join when it leaves the armed state: `[early_probe] join N activated|closed verdict=<verdict> evaluations=<n> filter_plan=<bool> started_consumers=<n> pending_channels=<n> demand_gib=<largest per-GPU Build-Progress Demand> headroom_gib=<smallest per-GPU room below the spill-stop threshold>`. `verdict` is the last evaluation: `open`, `build_layout_pending`, `session_pending`, `channels_pending`, or `memory_refused`. `demand_gib` and `headroom_gib` are the values of the one Memory Admission reading, 0 if it never took place. `evaluations` counts the requests that found the join waiting for its build; a join closed with `evaluations=0` never waited for a build in BUILD_PROBE mode (it ran in STANDARD or MIXED mode, or its build was empty). The counters `early_probe_activations` and `early_probe_activations_closed` sit with the dynamic-filter counters.
++**Observability.** One INFO line per armed join when it leaves the armed state: `[early_probe] join N activated|closed verdict=<verdict> evaluations=<n> filter_plan=<bool> started_consumers=<n> pending_channels=<n> gpu=<device ID> demand_gib=<that GPU's Build-Progress Demand> headroom_gib=<that GPU's room below its spill-stop threshold>`. `verdict` is the last evaluation: `open`, `build_layout_pending`, `session_pending`, `channels_pending`, or `memory_refused`. `gpu`, `demand_gib` and `headroom_gib` are the one Memory Admission reading on the GPU that decided it, the one with the least room left once its demand is set aside; the join was admitted exactly when `demand_gib <= headroom_gib`, and `headroom_gib` is negative when that GPU is already above its threshold. They are `gpu=-1` and 0 if Memory Admission was never read or the query has no GPU to measure. `evaluations` counts the requests that found the join waiting for its build; a join closed with `evaluations=0` never waited for a build in BUILD_PROBE mode (it ran in STANDARD or MIXED mode, or its build was empty). The counters `early_probe_activations` and `early_probe_activations_closed` sit with the dynamic-filter counters.
+ 
+ ### HASH_JOIN (STANDARD mode)
+ 
+diff --git a/src/op/dynamic_filter/GLOSSARY.md b/src/op/dynamic_filter/GLOSSARY.md
+index 440ff7be..7830da36 100644
+--- a/src/op/dynamic_filter/GLOSSARY.md
++++ b/src/op/dynamic_filter/GLOSSARY.md
+@@ -232,8 +232,8 @@ _Avoid_: started scan, relevant endpoint
+ 
+ **Build-Progress Demand**:
+ Per GPU, the memory a join's build still needs there until every hash table is built; the Memory
+-Admission of Early Probe Activation sets it aside. It counts every build batch, including one a
+-running CONCAT task holds.
++Admission of Early Probe Activation sets it aside. It counts every build byte the build-side
++PARTITION routed, wherever that byte is now.
+ 
+ **Closure Wake**:
+ A task-creation request for a fixed operator that a pipeline posts when it finishes, after
 diff --git a/src/op/early_probe_activation.cpp b/src/op/early_probe_activation.cpp
 index 2e51aabc..6eb00510 100644
 --- a/src/op/early_probe_activation.cpp
@@ -171,10 +263,10 @@ index 2e51aabc..6eb00510 100644
  }
  
 diff --git a/src/op/early_probe_activation.hpp b/src/op/early_probe_activation.hpp
-index 47c78fe3..ac8ce4ba 100644
+index 47c78fe3..e169f825 100644
 --- a/src/op/early_probe_activation.hpp
 +++ b/src/op/early_probe_activation.hpp
-@@ -37,17 +37,9 @@
+@@ -37,17 +37,19 @@
   * class's own state. `claim` decides through the pure functions `decide_activation` and
   * `admits_build_progress`.
   *
@@ -189,13 +281,23 @@ index 47c78fe3..ac8ce4ba 100644
 - * (`sirius_physical_concat::claimed_input_bytes`). The lock order is therefore `op_state_mutex`
 - * before any of the three; the build CONCAT never calls into the join while it holds its mutex. The
 - * cost of a reading is linear in the number of build batches still waiting for their CONCAT.
-+ * Build bytes come from one source: the `sirius_physical_partition::routing_record` of the join's build PARTITION, which records each batch's decoded size when it is deposited. `claim` therefore reads no batch and no repository, and what happens to a build batch after its deposit (the build CONCAT claiming it, a move to host memory, a lock held on it) cannot change the reading. Build Layout Completion is read from the same record: the build PARTITION's pipeline has finished and every input its tasks claimed has been routed. A pipeline that finished because its query failed does not qualify.
++ * Build bytes come from one source: the `sirius_physical_partition::routing_record` of the join's
++ * build PARTITION, which records each batch's decoded size when it is deposited. `claim` therefore
++ * reads no batch and no repository, and what happens to a build batch after its deposit (the build
++ * CONCAT claiming it, a move to host memory, a lock held on it) cannot change the reading. Build
++ * Layout Completion is read from the same record: the build PARTITION's pipeline has finished and
++ * every input its tasks claimed has been routed. A pipeline that finished because its query failed
++ * does not qualify.
 + *
-+ * Locks `claim` takes while `op_state_mutex` is held: none until the build PARTITION's pipeline has finished (`sirius_pipeline::is_pipeline_finished`, `dynamic_filter_publication_session::terminal` and `sirius_dynamic_filter_set::terminal` are lock-free); from then on the build PARTITION's routing mutex, once per call, which no task contends for any more. Memory Admission is read once per join.
++ * Locks `claim` takes while `op_state_mutex` is held: none until the build PARTITION's pipeline has
++ * finished (`sirius_pipeline::is_pipeline_finished`, `dynamic_filter_publication_session::terminal`
++ * and `sirius_dynamic_filter_set::terminal` are lock-free); from then on the build PARTITION's
++ * routing mutex, once per call, which no task contends for any more. Memory Admission is read once
++ * per join.
   *
   * A join that is never activated early behaves exactly as without this file.
   */
-@@ -57,7 +49,6 @@
+@@ -57,7 +59,6 @@
  #include "memory/size_arithmetic.hpp"
  #include "op/early_probe_mode.hpp"
  
@@ -203,7 +305,7 @@ index 47c78fe3..ac8ce4ba 100644
  #include <cucascade/memory/config.hpp>
  
  #include <algorithm>
-@@ -85,7 +76,7 @@ namespace sirius::op {
+@@ -85,7 +86,7 @@ namespace sirius::op {
  class dynamic_filter_publication_session;
  class partition_placement;
  class sirius_dynamic_filter_set;
@@ -212,7 +314,7 @@ index 47c78fe3..ac8ce4ba 100644
  class sirius_physical_operator;
  struct dynamic_filter_stats;
  
-@@ -95,7 +86,7 @@ struct dynamic_filter_stats;
+@@ -95,7 +96,7 @@ struct dynamic_filter_stats;
  enum class activation_verdict : std::uint8_t {
    open,                  ///< Every condition holds
    ineligible,            ///< The join can never be activated early
@@ -221,7 +323,7 @@ index 47c78fe3..ac8ce4ba 100644
    session_pending,       ///< The join's own Publication Session is not Terminal
    channels_pending,      ///< A Started Consumer's Channel is not Terminal
    memory_refused         ///< Memory Admission could not be shown
-@@ -123,7 +114,7 @@ enum class activation_verdict : std::uint8_t {
+@@ -123,7 +124,7 @@ enum class activation_verdict : std::uint8_t {
  struct activation_inputs {
    /** @brief Decided when the join is bound */
    bool eligible = false;
@@ -230,13 +332,13 @@ index 47c78fe3..ac8ce4ba 100644
    bool build_layout_complete = false;
    /** @brief The join's own Publication Session is Terminal */
    bool session_terminal = false;
-@@ -192,46 +183,64 @@ template <std::ranges::input_range Headroom, std::ranges::input_range Demand>
+@@ -192,46 +193,73 @@ template <std::ranges::input_range Headroom, std::ranges::input_range Demand>
  }
  
  /**
 - * @brief Copies of a build batch its GPU has to hold beyond the batch itself until its hash table
-- * is built: the concatenated output, and the hash table with its working set
-+ * @brief Copies of the build data its GPU has to hold beyond the data itself until its hash table is built: the concatenated output, and the hash table with its working set
++ * @brief Copies of the build data its GPU has to hold beyond the data itself until its hash table
+  * is built: the concatenated output, and the hash table with its working set
   */
  inline constexpr std::size_t build_copies = 2;
  
@@ -248,11 +350,17 @@ index 47c78fe3..ac8ce4ba 100644
 - * resident there yet, plus `build_copies` times its bytes. A batch of an unpinned partition, or of
 - * a partition placed on a GPU outside @p gpu_ids, may be built anywhere and is charged to every
 - * GPU.
-+ * The partition is charged to the GPU it is placed on: its bytes once for landing there, plus `build_copies` times its bytes. A partition that is unpinned, or placed on a GPU outside @p gpu_ids, may be built anywhere and is charged to every GPU.
++ * The partition is charged to the GPU it is placed on: its bytes once for landing there, plus
++ * `build_copies` times its bytes. A partition that is unpinned, or placed on a GPU outside @p
++ * gpu_ids, may be built anywhere and is charged to every GPU.
   *
 - * The charge does not depend on how far the build has come, so the demand of a batch never shrinks
 - * before its hash table exists.
-+ * The landing is charged whether or not the bytes are on that GPU now. Build data waiting for its CONCAT is idle repository data, which the downgrade executor moves to host memory first, so where it resides is not a fact the build can rely on; and bytes already on the GPU are part of its measured usage as well. The charge is therefore too high by at most the build bytes that GPU already holds, and never too low.
++ * The landing is charged whether or not the bytes are on that GPU now. Build data waiting for its
++ * CONCAT is idle repository data, which the downgrade executor moves to host memory first, so where
++ * it resides is not a fact the build can rely on; and bytes already on the GPU are part of its
++ * measured usage as well. The charge is therefore too high by at most the build bytes that GPU
++ * already holds, and never too low.
   *
   * @param[in,out] demand_bytes Demand per GPU, in the order of @p gpu_ids; sums saturate
   * @param gpu_ids The device IDs of the query's GPUs
@@ -284,12 +392,14 @@ index 47c78fe3..ac8ce4ba 100644
  }
  
 +/**
-+ * @brief The GPU that decides `admits_build_progress`: the one with the least room left below its spill-stop threshold once its demand is set aside
++ * @brief The GPU that decides `admits_build_progress`: the one with the least room left below its
++ * spill-stop threshold once its demand is set aside
 + *
 + * If this GPU admits its demand, every GPU does.
 + *
 + * @param headroom One `gpu_headroom` per GPU of the query
-+ * @param demand_bytes The Build-Progress Demand of each GPU, in the order of @p headroom; a missing entry counts as zero
++ * @param demand_bytes The Build-Progress Demand of each GPU, in the order of @p headroom; a missing
++ * entry counts as zero
 + * @return The index of that GPU, the first of equals, or nullopt when @p headroom is empty
 + */
 +[[nodiscard]] constexpr std::optional<std::size_t> deciding_gpu(
@@ -314,7 +424,7 @@ index 47c78fe3..ac8ce4ba 100644
  /**
   * @brief A Consumer that naming a join's probe producer can start before any lower build-first hash
   * join activates its own probe side
-@@ -284,15 +293,12 @@ class early_probe_activation final {
+@@ -284,15 +312,12 @@ class early_probe_activation final {
      std::size_t join_id = 0;
      /** @brief Whether the join's Publication Plan is enabled */
      bool has_filter_plan = false;
@@ -333,23 +443,20 @@ index 47c78fe3..ac8ce4ba 100644
      /** @brief The join's Started Consumers */
      std::vector<started_consumer> started;
      /** @brief The query's GPUs */
-@@ -311,14 +317,7 @@ class early_probe_activation final {
-   /**
-    * @brief Activates the join early if every condition holds now
-    *
--   * Evaluates the conditions afresh on every call while the join is armed. While Build Layout
--   * Completion, the join's session or a Channel is pending, a false result changes nothing but the
--   * recorded verdict and the evaluation count. Memory Admission is read on the first call that
--   * finds every other condition true: a refusal is final and closes the object, so the join keeps
+@@ -315,10 +340,8 @@ class early_probe_activation final {
+    * Completion, the join's session or a Channel is pending, a false result changes nothing but the
+    * recorded verdict and the evaluation count. Memory Admission is read on the first call that
+    * finds every other condition true: a refusal is final and closes the object, so the join keeps
 -   * Ordinary Probe Activation. Only a reading that could not read a build batch, because a writer
 -   * holds it, leaves the object armed with verdict `memory_refused` and is repeated on the next
 -   * call. Logs the `[early_probe]` line when it activates or closes. A failure while reading the
 -   * conditions is logged, closes the object, and is reported as not activated.
-+   * Evaluates the conditions afresh on every call while the join is armed. While Build Layout Completion, the join's session or a Channel is pending, a false result changes nothing but the recorded verdict and the evaluation count. Memory Admission is read on the first call that finds every other condition true: a refusal is final and closes the object, so the join keeps Ordinary Probe Activation. Logs the `[early_probe]` line when it activates or closes. A failure while reading the conditions is logged, closes the object, and is reported as not activated.
++   * Ordinary Probe Activation. Logs the `[early_probe]` line when it activates or closes. A failure
++   * while reading the conditions is logged, closes the object, and is reported as not activated.
     *
     * @param placement The join's partition placement, or null when none is installed (charged as
     * unpinned)
-@@ -361,17 +360,23 @@ class early_probe_activation final {
+@@ -361,17 +384,23 @@ class early_probe_activation final {
   private:
    enum class state : std::uint8_t { ineligible, armed, activated, closed };
  
@@ -367,8 +474,8 @@ index 47c78fe3..ac8ce4ba 100644
 -    std::size_t max_demand_bytes   = 0;  ///< Largest Build-Progress Demand of any GPU
 -    std::size_t min_headroom_bytes = 0;  ///< Smallest `stop - used` of any GPU, 0 when above stop
 -    bool demand_read = true;  ///< False when the latest reading met a batch it could not read
-+    std::size_t evaluations      = 0;      ///< Calls of `claim` while armed
-+    std::size_t pending_channels = 0;      ///< As in `activation_inputs`
++    std::size_t evaluations      = 0;         ///< Calls of `claim` while armed
++    std::size_t pending_channels = 0;         ///< As in `activation_inputs`
 +    std::optional<deciding_reading> decider;  ///< Empty until read, and when there is no GPU
    };
  
@@ -615,7 +722,7 @@ index 7b417765..2dcf5712 100644
  
  void sirius_physical_partition::on_input_batch_pushed(std::string_view port,
 diff --git a/src/op/sirius_physical_partition.hpp b/src/op/sirius_physical_partition.hpp
-index 78b16596..eb3aff61 100644
+index 78b16596..4103f435 100644
 --- a/src/op/sirius_physical_partition.hpp
 +++ b/src/op/sirius_physical_partition.hpp
 @@ -21,7 +21,10 @@
@@ -629,40 +736,57 @@ index 78b16596..eb3aff61 100644
  
  namespace duckdb {
  class SiriusContext;
-@@ -86,6 +89,32 @@ class sirius_physical_partition : public sirius_physical_operator {
+@@ -86,6 +89,49 @@ class sirius_physical_partition : public sirius_physical_operator {
      return _layout.load(std::memory_order_acquire);
    }
  
 +  /**
 +   * @brief What this operator's tasks have claimed and routed so far
 +   *
-+   * Recorded when a task claims its input and when it deposits its output, so the record does not
-+   * change with what later happens to a routed batch: a consumer claiming it, a move to another
-+   * memory tier, or a lock held on it.
++   * A claim is recorded when a task is given its input, an output batch's bytes before the batch is
++   * deposited downstream, and the input as routed after its whole output is deposited. The record
++   * is therefore never behind what a downstream repository shows, and it does not change with what
++   * later happens to a routed batch: a consumer claiming it, a move to another memory tier, or a
++   * lock held on it.
 +   */
 +  struct routing_record {
-+    /** @brief Decoded bytes routed to each destination; a destination past the end received none.
-+     * Sums saturate, and a routed batch that holds no readable data saturates its destination. */
++    /**
++     * @brief Decoded bytes routed to each destination
++     *
++     * A destination past the end received none. Sums saturate, and a routed batch whose size cannot
++     * be read counts as the largest size.
++     */
 +    std::vector<std::size_t> bytes_per_destination;
-+    /** @brief Inputs that tasks have claimed */
++    /**
++     * @brief Inputs that tasks have claimed
++     */
 +    std::size_t claimed_inputs = 0;
-+    /** @brief Claimed inputs whose whole output has been deposited downstream */
++    /**
++     * @brief Claimed inputs whose whole output has been deposited downstream
++     */
 +    std::size_t routed_inputs = 0;
 +
-+    /** @brief Whether every claimed input has been routed. Once the operator's pipeline has
-+     * finished this no longer changes, and it is false if a task failed or was abandoned. */
++    /**
++     * @brief Whether every claimed input has been routed
++     *
++     * Once the operator's pipeline has finished this no longer changes, and it stays false if a
++     * task failed or was abandoned before its deposit.
++     */
 +    [[nodiscard]] bool input_routed() const noexcept { return claimed_inputs == routed_inputs; }
 +  };
 +
 +  /**
-+   * @brief A copy of the current `routing_record`. Takes this operator's routing mutex.
++   * @brief A copy of the current `routing_record`
++   *
++   * Takes this operator's routing mutex, which `sink` and `get_next_task_input_data` hold only to
++   * update the record.
 +   */
 +  [[nodiscard]] routing_record routing() const;
 +
    /// Input policy queries; these never claim batches.
    std::optional<task_creation_hint> sizing_hint();
    [[nodiscard]] bool input_complete() const;
-@@ -114,6 +143,8 @@ class sirius_physical_partition : public sirius_physical_operator {
+@@ -114,6 +160,8 @@ class sirius_physical_partition : public sirius_physical_operator {
    sizing_basis _sizing_basis{sizing_basis::measured};
    uint64_t _sizing_bytes{0};
    std::atomic<uint64_t> _actual_bytes{0};
@@ -672,7 +796,7 @@ index 78b16596..eb3aff61 100644
  
  }  // namespace sirius::op
 diff --git a/test/cpp/operator/early_probe_test_utils.hpp b/test/cpp/operator/early_probe_test_utils.hpp
-index 70d31305..ef12c09b 100644
+index 70d31305..63e97b16 100644
 --- a/test/cpp/operator/early_probe_test_utils.hpp
 +++ b/test/cpp/operator/early_probe_test_utils.hpp
 @@ -17,6 +17,7 @@
@@ -742,14 +866,15 @@ index 70d31305..ef12c09b 100644
    /// What the build PARTITION's last task leaves behind: the pipeline finished and, as its
    /// finalizer does, the join's session Terminal.
    void complete_build_layout()
-@@ -284,6 +321,21 @@ struct gpu_fixture {
+@@ -284,6 +321,22 @@ struct gpu_fixture {
    /// The GPU's usage as Memory Admission measures it.
    [[nodiscard]] std::size_t used() const { return capacity - space->get_available_memory(); }
  
 +  /// Moves `batch` to host memory, as the downgrade executor does when it spills.
 +  void move_to_host(cucascade::data_batch& batch) const
 +  {
-+    auto const* host  = memory_manager->get_memory_spaces_for_tier(cucascade::memory::Tier::HOST).front();
++    auto const* host =
++      memory_manager->get_memory_spaces_for_tier(cucascade::memory::Tier::HOST).front();
 +    auto const stream = space->acquire_stream();
 +    {
 +      auto writable = batch.to_mutable();
@@ -764,6 +889,473 @@ index 70d31305..ef12c09b 100644
    /// A one-column batch of `rows` INT64 values resident on the GPU.
    [[nodiscard]] std::shared_ptr<cucascade::data_batch> batch(cudf::size_type rows) const
    {
+diff --git a/test/cpp/operator/test_early_probe_activation.cpp b/test/cpp/operator/test_early_probe_activation.cpp
+index cd7b1519..215fc996 100644
+--- a/test/cpp/operator/test_early_probe_activation.cpp
++++ b/test/cpp/operator/test_early_probe_activation.cpp
+@@ -20,7 +20,8 @@
+  * plans, and the hint sequence of a real hash join with its PARTITION and CONCAT operators.
+  *
+  * The plans are wired by hand: every operator is the only member of its pipeline unless a test says
+- * otherwise, and a test finishes a pipeline by setting a flag. No task runs.
++ * otherwise, and a test finishes a pipeline by setting a flag. No task runs; build data is claimed
++ * and deposited through the build PARTITION as a task would.
+  */
+ 
+ #include "op/dynamic_filter/dynamic_filter_publisher.hpp"
+@@ -33,16 +34,22 @@
+ #include "op/sirius_physical_partition.hpp"
+ #include "operator/early_probe_test_utils.hpp"
+ #include "operator/partitioned_join_test_utils.hpp"
++#include "utils/log_test_utils.hpp"
+ 
+ #include <catch.hpp>
++#include <cucascade/data/data_batch.hpp>
+ #include <cucascade/data/data_repository.hpp>
++#include <cucascade/memory/common.hpp>
+ 
+ #include <array>
+ #include <cstddef>
++#include <format>
+ #include <limits>
+ #include <memory>
+ #include <optional>
+ #include <span>
++#include <stdexcept>
++#include <string>
+ #include <utility>
+ #include <vector>
+ 
+@@ -154,38 +161,104 @@ TEST_CASE("admits_build_progress keeps every GPU at or below its spill-stop thre
+                               std::array<std::size_t, 1>{3}));
+ }
+ 
+-TEST_CASE("charge_build_batch charges a batch to the GPU that will build it", "[early_probe][unit]")
++TEST_CASE("charge_build_bytes charges a partition to the GPU that will build it",
++          "[early_probe][unit]")
+ {
+   std::array const gpus{0, 1, 2};
+   std::array<std::size_t, 3> demand{};
+ 
+-  SECTION("a batch already on its GPU needs only its working copies there")
++  SECTION("a pinned partition needs its landing and both working copies on its GPU")
+   {
+-    op::charge_build_batch(demand, gpus, 1, 1, 100);
+-    CHECK(demand == std::array<std::size_t, 3>{0, 200, 0});
++    op::charge_build_bytes(demand, gpus, 1, 100);
++    CHECK(demand == std::array<std::size_t, 3>{0, 300, 0});
+   }
+-  SECTION("a batch on another GPU, or on none, also has to land")
++  SECTION("the charges of several partitions add up per GPU")
+   {
+-    op::charge_build_batch(demand, gpus, 1, 2, 100);
+-    op::charge_build_batch(demand, gpus, 0, std::nullopt, 10);
+-    CHECK(demand == std::array<std::size_t, 3>{30, 300, 0});
++    op::charge_build_bytes(demand, gpus, 1, 100);
++    op::charge_build_bytes(demand, gpus, 0, 10);
++    op::charge_build_bytes(demand, gpus, 1, 1);
++    CHECK(demand == std::array<std::size_t, 3>{30, 303, 0});
+   }
+-  SECTION("an unpinned batch is charged to every GPU")
++  SECTION("an unpinned partition is charged to every GPU")
+   {
+-    op::charge_build_batch(demand, gpus, std::nullopt, 2, 100);
+-    CHECK(demand == std::array<std::size_t, 3>{300, 300, 200});
++    op::charge_build_bytes(demand, gpus, std::nullopt, 100);
++    CHECK(demand == std::array<std::size_t, 3>{300, 300, 300});
+   }
+-  SECTION("a batch placed on a GPU the query does not use is charged to every GPU")
++  SECTION("a partition placed on a GPU the query does not use is charged to every GPU")
+   {
+-    op::charge_build_batch(demand, gpus, 7, std::nullopt, 1);
++    op::charge_build_bytes(demand, gpus, 7, 1);
+     CHECK(demand == std::array<std::size_t, 3>{3, 3, 3});
+   }
+-  SECTION("sums saturate")
++  SECTION("a partition that received nothing charges nothing")
++  {
++    op::charge_build_bytes(demand, gpus, 1, 0);
++    CHECK(demand == std::array<std::size_t, 3>{0, 0, 0});
++  }
++  SECTION("products and sums saturate")
+   {
+     auto const huge = std::numeric_limits<std::size_t>::max();
+-    op::charge_build_batch(demand, gpus, 0, 0, huge);
+-    op::charge_build_batch(demand, gpus, 0, 0, 5);
+-    CHECK(demand == std::array<std::size_t, 3>{huge, 0, 0});
++    op::charge_build_bytes(demand, gpus, 0, huge / 2);
++    op::charge_build_bytes(demand, gpus, 1, huge);
++    op::charge_build_bytes(demand, gpus, 1, 5);
++    CHECK(demand == std::array<std::size_t, 3>{huge, huge, 0});
++  }
++}
++
++TEST_CASE("deciding_gpu names the GPU with the least room once its demand is set aside",
++          "[early_probe][unit]")
++{
++  auto const huge = std::numeric_limits<std::size_t>::max();
++  std::array const gpus{gpu_headroom{.used_bytes = 10, .stop_threshold_bytes = 100},
++                        gpu_headroom{.used_bytes = 40, .stop_threshold_bytes = 100},
++                        gpu_headroom{.used_bytes = 20, .stop_threshold_bytes = 60}};
++  using demand = std::array<std::size_t, 3>;
++
++  SECTION("without demand it is the GPU closest to its threshold")
++  {
++    CHECK(op::deciding_gpu(gpus, demand{0, 0, 0}) == 2);
++    CHECK(op::deciding_gpu(gpus, std::span<std::size_t const>{}) == 2);
++  }
++  SECTION("demand moves the decision to the GPU it leaves the least room on")
++  {
++    CHECK(op::deciding_gpu(gpus, demand{70, 0, 0}) == 0);
++    CHECK(op::deciding_gpu(gpus, demand{0, 21, 0}) == 1);
++  }
++  SECTION("the first of equals decides")
++  {
++    CHECK(op::deciding_gpu(gpus, demand{50, 20, 0}) == 0);
++    CHECK(op::deciding_gpu(gpus, demand{0, 20, 0}) == 1);
++  }
++  SECTION("among GPUs that cannot hold their demand it is the one furthest over")
++  {
++    CHECK(op::deciding_gpu(gpus, demand{100, 90, 0}) == 1);
++    CHECK(op::deciding_gpu(gpus, demand{huge, 90, 0}) == 0);
++    CHECK(op::deciding_gpu(gpus, demand{5, huge, huge}) == 1);
++  }
++  SECTION("a GPU already above its threshold decides against one with room left")
++  {
++    std::array const above{gpu_headroom{.used_bytes = 95, .stop_threshold_bytes = 100},
++                           gpu_headroom{.used_bytes = 70, .stop_threshold_bytes = 60}};
++    CHECK(op::deciding_gpu(above, std::array<std::size_t, 2>{4, 0}) == 1);
++  }
++  SECTION("no GPU, no decision")
++  {
++    CHECK(op::deciding_gpu(std::span<gpu_headroom const>{}, demand{1, 2, 3}) == std::nullopt);
++  }
++  SECTION("the join is admitted exactly when the deciding GPU can hold its demand")
++  {
++    for (auto const& charged : {demand{0, 0, 0},
++                                demand{90, 60, 40},
++                                demand{90, 61, 40},
++                                demand{91, 0, 0},
++                                demand{0, 0, 41},
++                                demand{huge, 0, 0},
++                                demand{50, 20, 0}}) {
++      auto const decider = op::deciding_gpu(gpus, charged);
++      REQUIRE(decider.has_value());
++      CAPTURE(charged, *decider);
++      CHECK(op::admits_build_progress(gpus, charged) ==
++            (charged[*decider] <= gpus[*decider].stop_threshold_bytes - gpus[*decider].used_bytes));
++    }
+   }
+ }
+ 
+@@ -324,15 +397,16 @@ TEST_CASE("early_probe_activation activates at most once and stays closed", "[ea
+   auto layout = std::make_shared<controllable_pipeline>(/*finished_at_start=*/true);
+   op::dynamic_filter_publication_session session;
+   session.finalize_input();
+-  cucascade::shared_data_repository pending;
+-  op::sirius_physical_concat build_concat({}, 0, /*concat_all=*/true);
++  op::sirius_physical_partition build_partition(
++    sirius::from_duckdb_vec(duckdb::vector<duckdb::LogicalType>{duckdb::LogicalType::INTEGER}),
++    0,
++    op::partition_spec{{0}});
+   auto const wiring = [&] {
+     return early_probe_activation::wiring{.join_id         = 7,
+                                           .has_filter_plan = false,
+                                           .build_layout    = layout,
++                                          .build_partition = &build_partition,
+                                           .session         = &session,
+-                                          .pending_build   = &pending,
+-                                          .build_concat    = &build_concat,
+                                           .started         = {},
+                                           .spaces          = gpu.spaces(),
+                                           .stats           = &gpu.stats};
+@@ -616,7 +690,7 @@ TEST_CASE("an armed join that never waits for a build is closed, not activated",
+   CHECK(gpu.stats.early_probe_activations.load() == 0);
+ }
+ 
+-TEST_CASE("Memory Admission refuses a join whose build would not leave room, for good",
++TEST_CASE("Memory Admission sets aside three times the bytes the build PARTITION routed",
+           "[early_probe]")
+ {
+   gpu_fixture gpu;
+@@ -625,83 +699,124 @@ TEST_CASE("Memory Admission refuses a join whose build would not leave room, for
+   auto const batch = gpu.batch(1 << 16);  // 512 KiB resident on the GPU
+   auto const bytes = batch->to_read_only().get_data()->get_uncompressed_data_size_in_bytes();
+   REQUIRE(bytes >= (std::size_t{1} << 19));
+-  auto const used = gpu.used();
+-  REQUIRE(used >= bytes);
+   auto const& latch = wired.join().early_probe_state();
++  wired.enter_build_probe();
++  wired.route_build_through_partition();
+ 
+-  /// The build CONCAT creates its task, which takes the batch out of the repository.
+-  auto const claim_build_input = [&] {
+-    wired.build_concat->set_placement(wired.join().placement());
+-    auto input = wired.build_concat->get_next_task_input_data();
+-    REQUIRE(input != nullptr);
+-    REQUIRE(wired.pending_build->total_size() == 0);
+-    return input;
++  /// Arms the join with spilling configured to stop `room` bytes above the usage of this moment,
++  /// then asks its hint.
++  auto const asked_with_room = [&](std::size_t room) {
++    op::wire_early_probe_activation(
++      graph.all_pipelines(), gpu.spaces(gpu.used() + room), &gpu.stats);
++    return wired.asked_producer();
+   };
+ 
+-  SECTION("a pending batch needs two more copies")
+-  {
+-    // Room for the usage and one more copy, not two.
+-    op::wire_early_probe_activation(graph.all_pipelines(), gpu.spaces(used + bytes), &gpu.stats);
+-    wired.enter_build_probe();
+-    wired.pending_build->add_data_batch(batch, 0);
++  SECTION("the verdict turns at exactly that demand, whatever became of the batch since")
++  {
++    enum class fate {
++      waits_for_its_concat,
++      claimed_by_its_concat,
++      moved_to_host,
++      held_by_a_writer
++    };
++    auto const became   = GENERATE(fate::waits_for_its_concat,
++                                 fate::claimed_by_its_concat,
++                                 fate::moved_to_host,
++                                 fate::held_by_a_writer);
++    auto const admitted = GENERATE(true, false);
++    CAPTURE(static_cast<int>(became), admitted);
++    wired.route_build_batch(batch);
+     wired.complete_build_layout();
+ 
+-    CHECK(wired.asked_producer() == wired.build_concat);
+-    CHECK(latch.last_verdict() == activation_verdict::memory_refused);
++    std::unique_ptr<op::operator_data> concat_input;
++    std::optional<cucascade::mutable_data_batch> writer;
++    switch (became) {
++      case fate::waits_for_its_concat: REQUIRE(wired.pending_build->total_size() == 1); break;
++      case fate::claimed_by_its_concat:
++        concat_input = wired.build_concat->get_next_task_input_data();
++        REQUIRE(concat_input != nullptr);
++        REQUIRE(wired.pending_build->total_size() == 0);
++        break;
++      case fate::moved_to_host:
++        gpu.move_to_host(*batch);
++        REQUIRE(batch->to_read_only().get_memory_space()->get_tier() ==
++                cucascade::memory::Tier::HOST);
++        break;
++      case fate::held_by_a_writer: writer.emplace(batch->to_mutable()); break;
++    }
++
++    auto const asked = asked_with_room(admitted ? 3 * bytes : 3 * bytes - 1);
++    CHECK(asked == (admitted ? static_cast<sirius_physical_operator*>(wired.probe_concat)
++                             : wired.build_concat));
++    CHECK(latch.last_verdict() ==
++          (admitted ? activation_verdict::open : activation_verdict::memory_refused));
++    CHECK(latch.activated() == admitted);
++    // One reading decides either way.
+     CHECK_FALSE(latch.armed());
+-    CHECK(gpu.stats.early_probe_activations_closed.load() == 1);
+   }
+ 
+-  SECTION("exactly enough room admits")
++  SECTION("the bytes of every routed batch add up")
+   {
+-    op::wire_early_probe_activation(
+-      graph.all_pipelines(), gpu.spaces(used + 2 * bytes), &gpu.stats);
+-    wired.enter_build_probe();
+-    wired.pending_build->add_data_batch(batch, 0);
++    auto const admitted = GENERATE(true, false);
++    wired.route_build_batch(batch);
++    wired.route_build_batch(gpu.batch(1 << 16));
+     wired.complete_build_layout();
+-    CHECK(wired.asked_producer() == wired.probe_concat);
++    asked_with_room(admitted ? 6 * bytes : 6 * bytes - 1);
++    CHECK(latch.activated() == admitted);
+   }
+ 
+-  SECTION("a batch its CONCAT task holds is still owed its copies")
++  SECTION("an output that could not be deposited is never taken for an empty build")
+   {
+-    // Room for two more copies: enough for the batch while it waits in the repository, not for a
+-    // batch whose residency can no longer be read. It must not look free once it is claimed.
++    auto const input = wired.claim_build_input(batch);
++    CHECK_THROWS_AS(wired.deposit_build_output(nullptr), std::invalid_argument);
++    wired.complete_build_layout();
++
++    // Room for the whole GPU.
+     op::wire_early_probe_activation(
+-      graph.all_pipelines(), gpu.spaces(used + 2 * bytes), &gpu.stats);
+-    wired.enter_build_probe();
+-    wired.pending_build->add_data_batch(batch, 0);
++      graph.all_pipelines(), gpu.spaces(gpu_fixture::capacity), &gpu.stats);
++    CHECK(wired.asked_producer() == wired.build_concat);
++    CHECK(latch.last_verdict() == activation_verdict::build_layout_pending);
++    CHECK_FALSE(latch.activated());
++  }
++
++  SECTION("a finished pipeline with a claimed input that was never routed is not a complete layout")
++  {
++    // What a failed query leaves behind: its task counts as completed without having deposited.
++    wired.route_build_batch(batch);
++    auto const abandoned = wired.claim_build_input(gpu.batch(1 << 16));
+     wired.complete_build_layout();
+-    auto const held = claim_build_input();
+ 
++    op::wire_early_probe_activation(
++      graph.all_pipelines(), gpu.spaces(gpu_fixture::capacity), &gpu.stats);
+     CHECK(wired.asked_producer() == wired.build_concat);
+-    CHECK(latch.last_verdict() == activation_verdict::memory_refused);
++    CHECK(wired.asked_producer() == wired.build_concat);
++    CHECK(latch.last_verdict() == activation_verdict::build_layout_pending);
++    CHECK(latch.armed());
++    CHECK(gpu.stats.early_probe_activations.load() == 0);
++
++    wired.join().finalize_operator();
+     CHECK_FALSE(latch.armed());
++    CHECK_FALSE(latch.activated());
++    CHECK(latch.last_verdict() == activation_verdict::build_layout_pending);
+   }
+ 
+-  SECTION("a held batch is admitted when its landing and both copies fit")
++  SECTION("a build that claimed and routed nothing has no demand")
+   {
+-    op::wire_early_probe_activation(
+-      graph.all_pipelines(), gpu.spaces(used + 3 * bytes), &gpu.stats);
+-    wired.enter_build_probe();
+-    wired.pending_build->add_data_batch(batch, 0);
+     wired.complete_build_layout();
+-    auto const held = claim_build_input();
+-
+-    CHECK(wired.asked_producer() == wired.probe_concat);
++    CHECK(asked_with_room(0) == wired.probe_concat);
+     CHECK(latch.activated());
+   }
+ 
+   SECTION("a refusal is final: memory freed later does not activate the join early")
+   {
+-    op::wire_early_probe_activation(graph.all_pipelines(), gpu.spaces(used + bytes), &gpu.stats);
+-    wired.enter_build_probe();
+-    wired.pending_build->add_data_batch(batch, 0);
++    wired.route_build_batch(batch);
+     wired.complete_build_layout();
+-    CHECK(wired.asked_producer() == wired.build_concat);
++    CHECK(asked_with_room(3 * bytes - 1) == wired.build_concat);
+     REQUIRE(latch.last_verdict() == activation_verdict::memory_refused);
+ 
+-    // Nothing is left to build, which would be admitted if the join were asked afresh.
+-    REQUIRE(wired.pending_build->pop_next_data_batch_with_position(0).first != nullptr);
++    // Asked afresh with this much room, the join would be admitted.
++    gpu.move_to_host(*batch);
++    REQUIRE(gpu.used() + 3 * bytes <= gpu_fixture::capacity);
+     CHECK(wired.asked_producer() == wired.build_concat);
+     CHECK(wired.asked_producer() == wired.build_concat);
+     CHECK_FALSE(latch.activated());
+@@ -714,29 +829,90 @@ TEST_CASE("Memory Admission refuses a join whose build would not leave room, for
+     CHECK(gpu.stats.early_probe_activations_closed.load() == 1);
+   }
+ 
+-  SECTION("a batch a writer holds cannot be measured, so the join is measured again later")
++  SECTION("without a GPU to measure, Memory Admission cannot be shown")
+   {
+-    op::wire_early_probe_activation(graph.all_pipelines(), gpu.spaces(), &gpu.stats);
+-    wired.enter_build_probe();
+-    wired.pending_build->add_data_batch(batch, 0);
+     wired.complete_build_layout();
+-    {
+-      auto const writer = batch->to_mutable();
+-      CHECK(wired.asked_producer() == wired.build_concat);
+-      CHECK(latch.last_verdict() == activation_verdict::memory_refused);
+-      CHECK(latch.armed());
++    op::wire_early_probe_activation(graph.all_pipelines(), {}, &gpu.stats);
++    CHECK(wired.asked_producer() == wired.build_concat);
++    CHECK(latch.last_verdict() == activation_verdict::memory_refused);
++  }
++}
++
++TEST_CASE("the [early_probe] line reports the Memory Admission reading of the deciding GPU",
++          "[early_probe]")
++{
++  gpu_fixture gpu;
++  plan graph;
++  auto wired       = wire_join(graph, graph.scan(), graph.scan());
++  auto const batch = gpu.batch(1 << 24);  // 128 MiB resident on the GPU
++  auto const bytes = batch->to_read_only().get_data()->get_uncompressed_data_size_in_bytes();
++  wired.enter_build_probe();
++  wired.route_build_through_partition();
++  constexpr double gib = 1024.0 * 1024.0 * 1024.0;
++
++  /// The one `[early_probe]` line logged while `act` runs.
++  auto const line_of = [](auto&& act) {
++    sirius::test::scoped_recording_log_sink log{"info"};
++    act();
++    std::vector<std::string> lines;
++    for (auto const& record : log.records()) {
++      if (record.message.starts_with("[early_probe] join ")) { lines.push_back(record.message); }
+     }
+-    CHECK(wired.asked_producer() == wired.probe_concat);
+-    CHECK(latch.activated());
++    REQUIRE(lines.size() == 1);
++    return lines.front();
++  };
++  auto const reading = [](int gpu_id, double demand_gib, double headroom_gib) {
++    return std::format(
++      " gpu={} demand_gib={:.3f} headroom_gib={:.3f}", gpu_id, demand_gib, headroom_gib);
++  };
++
++  SECTION("a refusal shows a demand above the room left on that GPU")
++  {
++    wired.route_build_batch(batch);
++    wired.complete_build_layout();
++    auto const line = line_of([&] {
++      op::wire_early_probe_activation(
++        graph.all_pipelines(), gpu.spaces(gpu.used() + 2 * bytes), &gpu.stats);
++      CHECK(wired.asked_producer() == wired.build_concat);
++    });
++    CHECK_THAT(line, Catch::Matchers::ContainsSubstring("closed verdict=memory_refused"));
++    CHECK_THAT(line, Catch::Matchers::EndsWith(reading(0, 3 * bytes / gib, 2 * bytes / gib)));
+   }
+ 
+-  SECTION("without a GPU to measure, Memory Admission cannot be shown")
++  SECTION("an activation shows a demand within that room")
+   {
+-    op::wire_early_probe_activation(graph.all_pipelines(), {}, &gpu.stats);
+-    wired.enter_build_probe();
++    wired.route_build_batch(batch);
+     wired.complete_build_layout();
+-    CHECK(wired.asked_producer() == wired.build_concat);
+-    CHECK(latch.last_verdict() == activation_verdict::memory_refused);
++    auto const line = line_of([&] {
++      op::wire_early_probe_activation(
++        graph.all_pipelines(), gpu.spaces(gpu.used() + 3 * bytes), &gpu.stats);
++      CHECK(wired.asked_producer() == wired.probe_concat);
++    });
++    CHECK_THAT(line, Catch::Matchers::ContainsSubstring("activated verdict=open"));
++    CHECK_THAT(line, Catch::Matchers::EndsWith(reading(0, 3 * bytes / gib, 3 * bytes / gib)));
++  }
++
++  SECTION("a GPU above its spill-stop threshold shows negative room")
++  {
++    wired.complete_build_layout();
++    auto const line = line_of([&] {
++      op::wire_early_probe_activation(
++        graph.all_pipelines(), gpu.spaces(gpu.used() - bytes), &gpu.stats);
++      CHECK(wired.asked_producer() == wired.build_concat);
++    });
++    CHECK_THAT(line, Catch::Matchers::ContainsSubstring("closed verdict=memory_refused"));
++    CHECK_THAT(line, Catch::Matchers::EndsWith(reading(0, 0.0, -(bytes / gib))));
++  }
++
++  SECTION("a join closed before Memory Admission was read names no GPU")
++  {
++    auto const line = line_of([&] {
++      op::wire_early_probe_activation(graph.all_pipelines(), gpu.spaces(), &gpu.stats);
++      CHECK(wired.asked_producer() == wired.build_concat);
++      wired.join().finalize_operator();
++    });
++    CHECK_THAT(line, Catch::Matchers::ContainsSubstring("closed verdict=build_layout_pending"));
++    CHECK_THAT(line, Catch::Matchers::EndsWith(reading(-1, 0.0, 0.0)));
+   }
+ }
+ 
 diff --git a/test/cpp/operator/test_physical_concat.cpp b/test/cpp/operator/test_physical_concat.cpp
 index 712049bd..b55c4a0d 100644
 --- a/test/cpp/operator/test_physical_concat.cpp
@@ -815,3 +1407,219 @@ index 712049bd..b55c4a0d 100644
  TEST_CASE("sirius_physical_concat keeps a batch exactly at the threshold in its group",
            "[physical_concat]")
  {
+diff --git a/test/cpp/operator/test_physical_partition.cpp b/test/cpp/operator/test_physical_partition.cpp
+index ff86b81b..e3187424 100644
+--- a/test/cpp/operator/test_physical_partition.cpp
++++ b/test/cpp/operator/test_physical_partition.cpp
+@@ -44,11 +44,14 @@
+ #include <op/sirius_physical_hash_join.hpp>
+ #include <op/sirius_physical_partition.hpp>
+ 
++#include <algorithm>
+ #include <array>
+ #include <atomic>
+ #include <cstddef>
+ #include <cstdint>
+ #include <future>
++#include <limits>
++#include <memory>
+ #include <numeric>
+ #include <stdexcept>
+ #include <unordered_map>
+@@ -1657,3 +1660,196 @@ TEST_CASE("fixed hash routing and concat-all assemble fragmented input for an op
+   CHECK(consumer_repo.num_partitions() == 4);
+   CHECK(consumer_repo.total_size() == 4);
+ }
++
++//===----------------------------------------------------------------------===//
++// Routing record
++//===----------------------------------------------------------------------===//
++
++namespace {
++
++/// A plain router with an input port of its own that deposits into a `concat_all` CONCAT.
++struct routing_fixture {
++  std::unique_ptr<sirius::memory::sirius_memory_reservation_manager> manager =
++    sirius::test::operator_utils::initialize_memory_manager();
++  memory_space* gpu        = manager->get_memory_space(Tier::GPU, 0);
++  memory_space const* host = manager->get_memory_spaces_for_tier(Tier::HOST).front();
++  duckdb::vector<sirius::logical_type> types =
++    sirius::from_duckdb_vec(duckdb::vector<duckdb::LogicalType>{duckdb::LogicalType::INTEGER});
++  sirius_physical_partition router{types, 6, partition_spec{{0}}};
++  sirius_physical_concat concat{types, 6, true};
++  cucascade::shared_data_repository router_input;
++  cucascade::shared_data_repository concat_input;
++  std::shared_ptr<controllable_pipeline> producer = std::make_shared<controllable_pipeline>(false);
++
++  explicit routing_fixture(partition_layout layout)
++  {
++    auto router_port  = std::make_unique<sirius_physical_operator::port>();
++    router_port->type = MemoryBarrierType::PARTIAL;
++    router_port->repo = &router_input;
++    router.add_port("default", std::move(router_port));
++    auto concat_port          = std::make_unique<sirius_physical_operator::port>();
++    concat_port->type         = MemoryBarrierType::PARTIAL;
++    concat_port->repo         = &concat_input;
++    concat_port->src_pipeline = producer;
++    concat.add_port("default", std::move(concat_port));
++    router.add_next_port_after_sink({&concat, "default"});
++    router.set_fixed_layout(std::move(layout));
++  }
++
++  /// A router task is created for a new batch of `values`.
++  [[nodiscard]] std::unique_ptr<operator_data> claim(std::vector<std::int32_t> const& values)
++  {
++    router.push_data_batch("default",
++                           make_numeric_batch<std::int32_t>(*gpu, values, cudf::type_id::INT32));
++    auto input = router.get_next_task_input_data();
++    REQUIRE(input);
++    return input;
++  }
++};
++
++[[nodiscard]] std::size_t decoded_bytes(data_batch const& batch)
++{
++  return batch.to_read_only().get_data()->get_uncompressed_data_size_in_bytes();
++}
++
++}  // namespace
++
++TEST_CASE("the routing record holds the decoded bytes routed to each destination",
++          "[physical_partition][routing_record]")
++{
++  routing_fixture fixture{{partition_mode::hash, partition_placement::unpinned(4)}};
++  auto const empty = fixture.router.routing();
++  CHECK(empty.bytes_per_destination.empty());
++  CHECK(empty.claimed_inputs == 0);
++  CHECK(empty.routed_inputs == 0);
++  CHECK(empty.input_routed());
++
++  std::vector<std::size_t> expected(4, 0);
++  std::vector<std::shared_ptr<data_batch>> deposited;
++  for (auto const& values :
++       std::vector<std::vector<std::int32_t>>{{1, 2, 3, 4, 5, 6, 7, 8}, {2, 9, 10, 11, 12, 1}}) {
++    auto const input   = fixture.claim(values);
++    auto const output  = fixture.router.execute(*input, default_stream());
++    auto const& routed = dynamic_cast<routed_operator_data const&>(*output);
++    for (std::size_t i = 0; i < routed.destinations().size(); ++i) {
++      expected[routed.destinations()[i]] += decoded_bytes(*routed.get_data_batches()[i]);
++      deposited.push_back(routed.get_data_batches()[i]);
++    }
++    fixture.router.sink(*output, default_stream());
++  }
++  REQUIRE(std::ranges::count_if(expected, [](std::size_t bytes) { return bytes != 0; }) > 1);
++
++  auto const record = fixture.router.routing();
++  CHECK(record.bytes_per_destination == expected);
++  CHECK(record.claimed_inputs == 2);
++  CHECK(record.routed_inputs == 2);
++  CHECK(record.input_routed());
++
++  SECTION("the consumer claiming the batches leaves the record as it is")
++  {
++    fixture.producer->finished = true;
++    std::vector<std::unique_ptr<operator_data>> claimed;
++    while (auto input = fixture.concat.get_next_task_input_data()) {
++      claimed.push_back(std::move(input));
++    }
++    REQUIRE(fixture.concat_input.total_size() == 0);
++    CHECK(fixture.router.routing().bytes_per_destination == expected);
++  }
++
++  SECTION("a routed batch moving to host memory leaves the record as it is")
++  {
++    auto const stream = fixture.gpu->acquire_stream();
++    move_batch<host_data_representation>(*deposited.front(), *fixture.host, stream);
++    CHECK(fixture.router.routing().bytes_per_destination == expected);
++  }
++}
++
++TEST_CASE("a batch routed to several destinations is recorded under each of them",
++          "[physical_partition][routing_record]")
++{
++  SECTION("a broadcast layout replicates the batch")
++  {
++    routing_fixture fixture{{partition_mode::broadcast, partition_placement::unpinned(3)}};
++    auto const input  = fixture.claim({1, 2, 3});
++    auto const output = fixture.router.execute(*input, default_stream());
++    auto const bytes =
++      decoded_bytes(*dynamic_cast<routed_operator_data const&>(*output).get_data_batches().front());
++    fixture.router.sink(*output, default_stream());
++    CHECK(fixture.router.routing().bytes_per_destination ==
++          std::vector<std::size_t>{bytes, bytes, bytes});
++    CHECK(fixture.router.routing().routed_inputs == 1);
++  }
++
++  SECTION("a hash layout of one partition forwards the batch")
++  {
++    routing_fixture fixture{{partition_mode::hash, partition_placement::unpinned(1)}};
++    auto const input  = fixture.claim({1, 2, 3});
++    auto const output = fixture.router.execute(*input, default_stream());
++    auto const bytes =
++      decoded_bytes(*dynamic_cast<routed_operator_data const&>(*output).get_data_batches().front());
++    fixture.router.sink(*output, default_stream());
++    CHECK(fixture.router.routing().bytes_per_destination == std::vector<std::size_t>{bytes});
++  }
++}
++
++TEST_CASE("a claimed input counts as routed only once its whole output is deposited",
++          "[physical_partition][routing_record]")
++{
++  routing_fixture fixture{{partition_mode::hash, partition_placement::unpinned(2)}};
++  // No input, no claim.
++  CHECK_FALSE(fixture.router.get_next_task_input_data());
++  CHECK(fixture.router.routing().claimed_inputs == 0);
++
++  auto const first  = fixture.claim({1, 2, 3});
++  auto const second = fixture.claim({4, 5, 6});
++  auto record       = fixture.router.routing();
++  CHECK(record.claimed_inputs == 2);
++  CHECK(record.routed_inputs == 0);
++  CHECK_FALSE(record.input_routed());
++  CHECK(record.bytes_per_destination.empty());
++
++  fixture.router.sink(*fixture.router.execute(*first, default_stream()), default_stream());
++  record = fixture.router.routing();
++  CHECK(record.routed_inputs == 1);
++  CHECK_FALSE(record.input_routed());
++
++  SECTION("an output that cannot be deposited is not recorded")
++  {
++    auto const before    = record.bytes_per_destination;
++    auto const deposited = fixture.concat_input.total_size();
++    auto const batch = make_numeric_batch<std::int32_t>(*fixture.gpu, {7}, cudf::type_id::INT32);
++    CHECK_THROWS_AS(
++      fixture.router.sink(routed_operator_data{{batch, batch}, {0, 2}}, default_stream()),
++      std::out_of_range);
++    record = fixture.router.routing();
++    CHECK(record.bytes_per_destination == before);
++    CHECK(record.routed_inputs == 1);
++    CHECK_FALSE(record.input_routed());
++    CHECK(fixture.concat_input.total_size() == deposited);
++  }
++
++  SECTION("the last deposit completes the record")
++  {
++    fixture.router.sink(*fixture.router.execute(*second, default_stream()), default_stream());
++    record = fixture.router.routing();
++    CHECK(record.routed_inputs == 2);
++    CHECK(record.input_routed());
++  }
++}
++
++TEST_CASE(
++  "a batch that cannot be sized is recorded as the largest size and its input stays unrouted",
++  "[physical_partition][routing_record]")
++{
++  routing_fixture fixture{{partition_mode::hash, partition_placement::unpinned(2)}};
++  auto const input = fixture.claim({1, 2});
++  auto const sized = make_numeric_batch<std::int32_t>(*fixture.gpu, {1, 2}, cudf::type_id::INT32);
++  // The repository refuses the batch that is not there; the record already counts it.
++  CHECK_THROWS_AS(
++    fixture.router.sink(routed_operator_data{{sized, nullptr}, {0, 1}}, default_stream()),
++    std::invalid_argument);
++  auto const record = fixture.router.routing();
++  CHECK(record.bytes_per_destination ==
++        std::vector<std::size_t>{decoded_bytes(*sized), std::numeric_limits<std::size_t>::max()});
++  CHECK_FALSE(record.input_routed());
++}
