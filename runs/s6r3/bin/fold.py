@@ -85,11 +85,13 @@ for i, c in enumerate(commits):
         mode = git("ls-tree", final, path).decode().split()[0] if target is not None else "100644"
         subprocess.run(["git", "update-index", "--add", "--cacheinfo", f"{mode},{sha},{path}"], env=env_index, check=True)
     tree = subprocess.run(["git", "write-tree"], env=env_index, capture_output=True, check=True).stdout.decode().strip()
-    message = git("log", "-1", "--format=%B", c).decode()
+    raw_message = git("cat-file", "commit", c).decode().split("\n\n", 1)[1]
+    message = raw_message
     if keys[i] in MESSAGES:
         message = open(MESSAGES[keys[i]]).read()
+    message = message.rstrip() + "\n"  # earlier folds left trailing blank lines
     # An old commit whose tree, parent and message are unchanged is kept as it is.
-    if (keys[i] not in MESSAGES and tree == git("rev-parse", f"{c}^{{tree}}").decode().strip()
+    if (message == raw_message and tree == git("rev-parse", f"{c}^{{tree}}").decode().strip()
             and parent == git("rev-parse", f"{c}^").decode().strip()):
         parent = c
         print(keys[i], parent[:8], "kept", subjects[i])
