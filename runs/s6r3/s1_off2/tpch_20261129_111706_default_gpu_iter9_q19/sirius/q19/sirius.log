@@ -1,0 +1,1041 @@
+[2026-11-29 11:17:32.237] [info] [sirius_context.cpp:369] QueryBegin: instance=0x765765596db0 connection=1 query=14 SQL: select sum(l.l_extendedprice* (1 - l.l_discount)) as revenue from lineitem l, part p where ( p.p_partkey = l.l_partkey and p.p_brand = 'Brand#41' and p.p_container in ('SM CASE', 'SM BOX', 'SM PACK', 'SM PKG') and l.l_quantity >= 2 and l.l_quantity <= 2 + 10 and p.p_size between 1 and 5 and l.l_shipmode in ('AIR', 'AIR REG') and l.l_shipinstruct = 'DELIVER IN PERSON' ) or ( p.p_partkey = l.l_partkey and p.p_brand = 'Brand#13' and p.p_container in ('MED BAG', 'MED BOX', 'MED PKG', 'MED PACK') and l.l_quantity >= 14 and l.l_quantity <= 14 + 10 and p.p_size between 1 and 10 and l.l_shipmode in ('AIR', 'AIR REG') and l.l_shipinstruct = 'DELIVER IN PERSON' ) or ( p.p_partkey = l.l_partkey and p.p_brand = 'Brand#55' and p.p_container in ('LG CASE', 'LG BOX', 'LG PACK', 'LG PKG') and l.l_quantity >= 23 and l.l_quantity <= 23 + 10 and p.p_size between 1 and 15 and l.l_shipmode in ('AIR', 'AIR REG') and l.l_shipinstruct = 'DELIVER IN PERSON' )
+[2026-11-29 11:17:32.273] [info] [sirius_plan_comparison_join.cpp:842] [sirius_plan_comparison_join] Wired hash join with 1 dynamic-filter probe target(s) (1 scan-bound, 0 join-edge; evidence=filtered; build est 7999998 rows).
+[2026-11-29 11:17:32.274] [info] [sirius_context.cpp:2311] Transparent execution: Sirius physical plan generated successfully
+[2026-11-29 11:17:32.274] [info] [sirius_context.cpp:2349] Transparent execution: physical plan replaced with GPU operator
+[2026-11-29 11:17:32.274] [info] [physical_sirius_execution.cpp:260] Transparent GPU execution: executing query
+[2026-11-29 11:17:32.274] [info] [sirius_context.cpp:794] [window] begin instance=0x765765596db0 connection=1 window=4 query=14 outcome=-
+[2026-11-29 11:17:32.274] [info] [sirius_context.cpp:292] [host_pool] HOST:0 QueryBegin instance=0x765765596db0 connection=1 window=4 query=14 allocated=119753670656 bytes peak=119753670656 bytes free_blocks=421
+[2026-11-29 11:17:32.274] [info] [sirius_context.cpp:307] [gpu_pool] GPU:0 QueryBegin instance=0x765765596db0 connection=1 window=4 query=14 allocated=0 bytes peak=5577705472 bytes reserved=0 bytes
+[2026-11-29 11:17:32.274] [info] [sirius_context.cpp:307] [gpu_pool] GPU:1 QueryBegin instance=0x765765596db0 connection=1 window=4 query=14 allocated=0 bytes peak=7125968224 bytes reserved=0 bytes
+[2026-11-29 11:17:32.274] [info] [sirius_context.cpp:307] [gpu_pool] GPU:2 QueryBegin instance=0x765765596db0 connection=1 window=4 query=14 allocated=0 bytes peak=5577706240 bytes reserved=0 bytes
+[2026-11-29 11:17:32.274] [info] [sirius_context.cpp:307] [gpu_pool] GPU:3 QueryBegin instance=0x765765596db0 connection=1 window=4 query=14 allocated=0 bytes peak=5577469440 bytes reserved=0 bytes
+[2026-11-29 11:17:32.274] [info] [sirius_context.cpp:605] QueryBegin: transparent_execution
+[2026-11-29 11:17:32.274] [info] [physical_sirius_execution.cpp:355] Transparent execution: reusing finalize-validated Sirius plan
+[2026-11-29 11:17:32.274] [info] [sirius_engine.cpp:394] [gpu_alloc] query allocated 4 GPU(s): [0, 1, 2, 3]
+[2026-11-29 11:17:32.274] [info] [sirius_engine.cpp:446] Query Plan:
+=== Pipeline Overview ===
+Pipeline #0: GPU_SCAN (id=0) -> FILTER (id=1)
+  Output: -> PARTITION [port: default, barrier: FULL]
+Pipeline #1: PARTITION (id=2)
+  Input: <- Pipeline #0 [on: PARTITION (id=2), port: default, barrier: FULL]
+  Dependencies: Pipeline #0
+  Output: -> CONCAT [port: default, barrier: PARTIAL]
+Pipeline #2: CONCAT (id=3)
+  Input: <- Pipeline #1 [on: CONCAT (id=3), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #1
+  Output: -> HASH_JOIN [port: build, barrier: PARTIAL]
+Pipeline #3: GPU_SCAN (id=4) -> DYNAMIC_FILTER (id=5) -> FILTER (id=6)
+  Output: -> PARTITION [port: default, barrier: PARTIAL]
+Pipeline #4: PARTITION (id=7)
+  Input: <- Pipeline #3 [on: PARTITION (id=7), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #3
+  Output: -> CONCAT [port: default, barrier: PARTIAL]
+Pipeline #5: CONCAT (id=8)
+  Input: <- Pipeline #4 [on: CONCAT (id=8), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #4
+  Output: -> HASH_JOIN [port: default, barrier: PARTIAL]
+Pipeline #6: HASH_JOIN (id=9) -> FILTER (id=10) -> PROJECTION (id=11) -> UNGROUPED_AGGREGATE (id=12)
+  Input: <- Pipeline #2 [on: HASH_JOIN (id=9), port: build, barrier: PARTIAL]
+  Input: <- Pipeline #5 [on: HASH_JOIN (id=9), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #2, Pipeline #5
+  Output: -> MERGE_AGGREGATE [port: default, barrier: FULL]
+Pipeline #7: MERGE_AGGREGATE (id=13)
+  Input: <- Pipeline #6 [on: MERGE_AGGREGATE (id=13), port: default, barrier: FULL]
+  Dependencies: Pipeline #6
+  Output: -> RESULT_COLLECTOR [port: default, barrier: FULL]
+Pipeline #8: RESULT_COLLECTOR (id=14)
+  Input: <- Pipeline #7 [on: RESULT_COLLECTOR (id=14), port: default, barrier: FULL]
+  Dependencies: Pipeline #7
+
+=== Query Plan DAG ===
+┌─────────────────────────────┐                               
+│ Pipeline #8                 │                               
+│ RESULT_COLLECTOR (id=14)    │                               
+│ Input(#7): FULL             │                               
+└──────────────┬──────────────┘                               
+               │                                              
+┌─────────────────────────────┐                               
+│ Pipeline #7                 │                               
+│ MERGE_AGGREGATE (id=13)     │                               
+│ Input(#6): FULL             │                               
+└──────────────┬──────────────┘                               
+               │                                              
+┌─────────────────────────────┐                               
+│ Pipeline #6                 │                               
+│ UNGROUPED_AGGREGATE (id=12) │                               
+│ PROJECTION (id=11)          │                               
+│ FILTER (id=10)              │                               
+│ HASH_JOIN (id=9)            │                               
+│   type: INNER               │                               
+│ Input(#2): PARTIAL          │                               
+│ Input(#5): PARTIAL          │                               
+└──────────────┬──────────────┘                               
+               ┌──────────────────────────────┐               
+               │                              │               
+┌─────────────────────────────┐┌─────────────────────────────┐
+│ Pipeline #2                 ││ Pipeline #5                 │
+│ CONCAT (id=3)               ││ CONCAT (id=8)               │
+│ Input(#1): PARTIAL          ││ Input(#4): PARTIAL          │
+└──────────────┬──────────────┘└──────────────┬──────────────┘
+               │                              │               
+┌─────────────────────────────┐┌─────────────────────────────┐
+│ Pipeline #1                 ││ Pipeline #4                 │
+│ PARTITION (id=2)            ││ PARTITION (id=7)            │
+│ Input(#0): FULL             ││ Input(#3): PARTIAL          │
+└──────────────┬──────────────┘└──────────────┬──────────────┘
+               │                              │               
+┌─────────────────────────────┐┌─────────────────────────────┐
+│ Pipeline #0                 ││ Pipeline #3                 │
+│ FILTER (id=1)               ││ FILTER (id=6)               │
+│ GPU_SCAN (id=0)             ││ DYNAMIC_FILTER (id=5)       │
+│                             ││ GPU_SCAN (id=4)             │
+└─────────────────────────────┘└─────────────────────────────┘
+
+[2026-11-29 11:17:32.274] [info] [sirius_engine.cpp:263] query 4 telemetry_query=01a2270645f2758086874e1b15d2d43b
+[2026-11-29 11:17:32.274] [info] [sirius_scan_manager.cpp:1648] [sirius_scan_manager] cache summary: fs_cache: global[reads=29016 hits=0 h2d=0 miss=78800 evictions=0] last_cycle[reads=29016 hits=0 h2d=0 miss=78800 evictions=0]
+[2026-11-29 11:17:32.274] [info] [sirius_scan_manager.cpp:4511] [sirius_scan_manager] assigned pinned entry 'part' to operator '0'
+[2026-11-29 11:17:32.275] [info] [sirius_scan_manager.cpp:4511] [sirius_scan_manager] assigned pinned entry 'lineitem' to operator '4'
+[2026-11-29 11:17:32.275] [info] [sirius_scan_manager.cpp:947] [late-mat] operator 0: not deferring — the pinned entry is not device-resident
+[2026-11-29 11:17:32.275] [info] [sirius_scan_manager.cpp:947] [late-mat] operator 4: not deferring — the pinned entry is not device-resident
+[2026-11-29 11:17:32.334] [info] [dynamic_filter_publisher.cpp:1083] [dynamic_filter_publication_session] construction started: 1 key(s), 2 batch(es) on 4 GPU(s).
+[2026-11-29 11:17:32.336] [info] [dynamic_filter_publisher.cpp:735] [dynamic_filter_publication_session] constructed filters published (Bloom arrays: none): 1 filter(s) pushed to 1 target(s), 1.2 ms after the final contribution.
+[2026-11-29 11:17:33.211] [warning] [sirius_physical_hash_join.cpp:1327] In sirius_physical_hash_join:get_next_task_input_data_for_build_probe: no schedulable partition (build/probe already drained) in operator 9
+[2026-11-29 11:17:33.211] [warning] [sirius_physical_hash_join.cpp:1327] In sirius_physical_hash_join:get_next_task_input_data_for_build_probe: no schedulable partition (build/probe already drained) in operator 9
+[2026-11-29 11:17:33.247] [info] [readahead_scan_manager.cpp:159] [readahead] issued=0[prefetched=0 wait_for_prefetch=0] skipped=0[memory_pressure=0 fell_behind=0 nothing_to_issue=0] candidates=0[dropped_expired=0 dropped_fell_behind=0] operators_drained=2 pacing[memory_retries=0 idle_polls=2 gate_timeouts=0] executor_reads=0[borrowed=0]
+[2026-11-29 11:17:33.247] [info] [sirius_context.cpp:659] QueryEnd
+[2026-11-29 11:17:33.247] [info] [readahead_scan_manager.cpp:159] [readahead] issued=0[prefetched=0 wait_for_prefetch=0] skipped=0[memory_pressure=0 fell_behind=0 nothing_to_issue=0] candidates=0[dropped_expired=0 dropped_fell_behind=0] operators_drained=2 pacing[memory_retries=0 idle_polls=2 gate_timeouts=0] executor_reads=0[borrowed=0]
+[2026-11-29 11:17:33.247] [info] [sirius_context.cpp:292] [host_pool] HOST:0 QueryEnd instance=0x765765596db0 connection=1 window=4 query=14 allocated=119754719232 bytes peak=119762059264 bytes free_blocks=420
+[2026-11-29 11:17:33.247] [info] [sirius_context.cpp:307] [gpu_pool] GPU:0 QueryEnd instance=0x765765596db0 connection=1 window=4 query=14 allocated=0 bytes peak=52443659788 bytes reserved=0 bytes
+[2026-11-29 11:17:33.247] [info] [sirius_context.cpp:307] [gpu_pool] GPU:1 QueryEnd instance=0x765765596db0 connection=1 window=4 query=14 allocated=0 bytes peak=52439350667 bytes reserved=0 bytes
+[2026-11-29 11:17:33.247] [info] [sirius_context.cpp:307] [gpu_pool] GPU:2 QueryEnd instance=0x765765596db0 connection=1 window=4 query=14 allocated=0 bytes peak=52436269150 bytes reserved=0 bytes
+[2026-11-29 11:17:33.247] [info] [sirius_context.cpp:307] [gpu_pool] GPU:3 QueryEnd instance=0x765765596db0 connection=1 window=4 query=14 allocated=0 bytes peak=52447108695 bytes reserved=0 bytes
+[2026-11-29 11:17:33.247] [info] [sirius_context.cpp:794] [window] end instance=0x765765596db0 connection=1 window=4 query=14 outcome=ok
+[2026-11-29 11:17:33.247] [info] [physical_sirius_execution.cpp:613] Transparent GPU execution: query completed
+[2026-11-29 11:17:33.248] [info] [sirius_context.cpp:369] QueryBegin: instance=0x765765596db0 connection=1 query=15 SQL: SET gpu_execution = true;
+[2026-11-29 11:17:33.249] [info] [sirius_context.cpp:369] QueryBegin: instance=0x765765596db0 connection=1 query=16 SQL: select sum(l.l_extendedprice* (1 - l.l_discount)) as revenue from lineitem l, part p where ( p.p_partkey = l.l_partkey and p.p_brand = 'Brand#41' and p.p_container in ('SM CASE', 'SM BOX', 'SM PACK', 'SM PKG') and l.l_quantity >= 2 and l.l_quantity <= 2 + 10 and p.p_size between 1 and 5 and l.l_shipmode in ('AIR', 'AIR REG') and l.l_shipinstruct = 'DELIVER IN PERSON' ) or ( p.p_partkey = l.l_partkey and p.p_brand = 'Brand#13' and p.p_container in ('MED BAG', 'MED BOX', 'MED PKG', 'MED PACK') and l.l_quantity >= 14 and l.l_quantity <= 14 + 10 and p.p_size between 1 and 10 and l.l_shipmode in ('AIR', 'AIR REG') and l.l_shipinstruct = 'DELIVER IN PERSON' ) or ( p.p_partkey = l.l_partkey and p.p_brand = 'Brand#55' and p.p_container in ('LG CASE', 'LG BOX', 'LG PACK', 'LG PKG') and l.l_quantity >= 23 and l.l_quantity <= 23 + 10 and p.p_size between 1 and 15 and l.l_shipmode in ('AIR', 'AIR REG') and l.l_shipinstruct = 'DELIVER IN PERSON' )
+[2026-11-29 11:17:33.257] [info] [sirius_plan_comparison_join.cpp:842] [sirius_plan_comparison_join] Wired hash join with 1 dynamic-filter probe target(s) (1 scan-bound, 0 join-edge; evidence=filtered; build est 7999998 rows).
+[2026-11-29 11:17:33.258] [info] [sirius_context.cpp:2311] Transparent execution: Sirius physical plan generated successfully
+[2026-11-29 11:17:33.258] [info] [sirius_context.cpp:2349] Transparent execution: physical plan replaced with GPU operator
+[2026-11-29 11:17:33.258] [info] [physical_sirius_execution.cpp:260] Transparent GPU execution: executing query
+[2026-11-29 11:17:33.258] [info] [sirius_context.cpp:794] [window] begin instance=0x765765596db0 connection=1 window=6 query=16 outcome=-
+[2026-11-29 11:17:33.258] [info] [sirius_context.cpp:292] [host_pool] HOST:0 QueryBegin instance=0x765765596db0 connection=1 window=6 query=16 allocated=119754719232 bytes peak=119762059264 bytes free_blocks=420
+[2026-11-29 11:17:33.258] [info] [sirius_context.cpp:307] [gpu_pool] GPU:0 QueryBegin instance=0x765765596db0 connection=1 window=6 query=16 allocated=0 bytes peak=52443659788 bytes reserved=0 bytes
+[2026-11-29 11:17:33.258] [info] [sirius_context.cpp:307] [gpu_pool] GPU:1 QueryBegin instance=0x765765596db0 connection=1 window=6 query=16 allocated=0 bytes peak=52439350667 bytes reserved=0 bytes
+[2026-11-29 11:17:33.258] [info] [sirius_context.cpp:307] [gpu_pool] GPU:2 QueryBegin instance=0x765765596db0 connection=1 window=6 query=16 allocated=0 bytes peak=52436269150 bytes reserved=0 bytes
+[2026-11-29 11:17:33.258] [info] [sirius_context.cpp:307] [gpu_pool] GPU:3 QueryBegin instance=0x765765596db0 connection=1 window=6 query=16 allocated=0 bytes peak=52447108695 bytes reserved=0 bytes
+[2026-11-29 11:17:33.258] [info] [sirius_context.cpp:605] QueryBegin: transparent_execution
+[2026-11-29 11:17:33.258] [info] [physical_sirius_execution.cpp:355] Transparent execution: reusing finalize-validated Sirius plan
+[2026-11-29 11:17:33.258] [info] [sirius_engine.cpp:394] [gpu_alloc] query allocated 4 GPU(s): [0, 1, 2, 3]
+[2026-11-29 11:17:33.258] [info] [sirius_engine.cpp:446] Query Plan:
+=== Pipeline Overview ===
+Pipeline #0: GPU_SCAN (id=0) -> FILTER (id=1)
+  Output: -> PARTITION [port: default, barrier: FULL]
+Pipeline #1: PARTITION (id=2)
+  Input: <- Pipeline #0 [on: PARTITION (id=2), port: default, barrier: FULL]
+  Dependencies: Pipeline #0
+  Output: -> CONCAT [port: default, barrier: PARTIAL]
+Pipeline #2: CONCAT (id=3)
+  Input: <- Pipeline #1 [on: CONCAT (id=3), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #1
+  Output: -> HASH_JOIN [port: build, barrier: PARTIAL]
+Pipeline #3: GPU_SCAN (id=4) -> DYNAMIC_FILTER (id=5) -> FILTER (id=6)
+  Output: -> PARTITION [port: default, barrier: PARTIAL]
+Pipeline #4: PARTITION (id=7)
+  Input: <- Pipeline #3 [on: PARTITION (id=7), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #3
+  Output: -> CONCAT [port: default, barrier: PARTIAL]
+Pipeline #5: CONCAT (id=8)
+  Input: <- Pipeline #4 [on: CONCAT (id=8), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #4
+  Output: -> HASH_JOIN [port: default, barrier: PARTIAL]
+Pipeline #6: HASH_JOIN (id=9) -> FILTER (id=10) -> PROJECTION (id=11) -> UNGROUPED_AGGREGATE (id=12)
+  Input: <- Pipeline #2 [on: HASH_JOIN (id=9), port: build, barrier: PARTIAL]
+  Input: <- Pipeline #5 [on: HASH_JOIN (id=9), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #2, Pipeline #5
+  Output: -> MERGE_AGGREGATE [port: default, barrier: FULL]
+Pipeline #7: MERGE_AGGREGATE (id=13)
+  Input: <- Pipeline #6 [on: MERGE_AGGREGATE (id=13), port: default, barrier: FULL]
+  Dependencies: Pipeline #6
+  Output: -> RESULT_COLLECTOR [port: default, barrier: FULL]
+Pipeline #8: RESULT_COLLECTOR (id=14)
+  Input: <- Pipeline #7 [on: RESULT_COLLECTOR (id=14), port: default, barrier: FULL]
+  Dependencies: Pipeline #7
+
+=== Query Plan DAG ===
+┌─────────────────────────────┐                               
+│ Pipeline #8                 │                               
+│ RESULT_COLLECTOR (id=14)    │                               
+│ Input(#7): FULL             │                               
+└──────────────┬──────────────┘                               
+               │                                              
+┌─────────────────────────────┐                               
+│ Pipeline #7                 │                               
+│ MERGE_AGGREGATE (id=13)     │                               
+│ Input(#6): FULL             │                               
+└──────────────┬──────────────┘                               
+               │                                              
+┌─────────────────────────────┐                               
+│ Pipeline #6                 │                               
+│ UNGROUPED_AGGREGATE (id=12) │                               
+│ PROJECTION (id=11)          │                               
+│ FILTER (id=10)              │                               
+│ HASH_JOIN (id=9)            │                               
+│   type: INNER               │                               
+│ Input(#2): PARTIAL          │                               
+│ Input(#5): PARTIAL          │                               
+└──────────────┬──────────────┘                               
+               ┌──────────────────────────────┐               
+               │                              │               
+┌─────────────────────────────┐┌─────────────────────────────┐
+│ Pipeline #2                 ││ Pipeline #5                 │
+│ CONCAT (id=3)               ││ CONCAT (id=8)               │
+│ Input(#1): PARTIAL          ││ Input(#4): PARTIAL          │
+└──────────────┬──────────────┘└──────────────┬──────────────┘
+               │                              │               
+┌─────────────────────────────┐┌─────────────────────────────┐
+│ Pipeline #1                 ││ Pipeline #4                 │
+│ PARTITION (id=2)            ││ PARTITION (id=7)            │
+│ Input(#0): FULL             ││ Input(#3): PARTIAL          │
+└──────────────┬──────────────┘└──────────────┬──────────────┘
+               │                              │               
+┌─────────────────────────────┐┌─────────────────────────────┐
+│ Pipeline #0                 ││ Pipeline #3                 │
+│ FILTER (id=1)               ││ FILTER (id=6)               │
+│ GPU_SCAN (id=0)             ││ DYNAMIC_FILTER (id=5)       │
+│                             ││ GPU_SCAN (id=4)             │
+└─────────────────────────────┘└─────────────────────────────┘
+
+[2026-11-29 11:17:33.258] [info] [sirius_engine.cpp:263] query 6 telemetry_query=01a2270649ca70bb95c35fb9a7be6994
+[2026-11-29 11:17:33.258] [info] [sirius_scan_manager.cpp:1648] [sirius_scan_manager] cache summary: fs_cache: global[reads=29016 hits=0 h2d=0 miss=78800 evictions=0] last_cycle[reads=0 hits=0 h2d=0 miss=0 evictions=0]
+[2026-11-29 11:17:33.258] [info] [sirius_scan_manager.cpp:4511] [sirius_scan_manager] assigned pinned entry 'part' to operator '0'
+[2026-11-29 11:17:33.259] [info] [sirius_scan_manager.cpp:4511] [sirius_scan_manager] assigned pinned entry 'lineitem' to operator '4'
+[2026-11-29 11:17:33.259] [info] [sirius_scan_manager.cpp:947] [late-mat] operator 0: not deferring — the pinned entry is not device-resident
+[2026-11-29 11:17:33.259] [info] [sirius_scan_manager.cpp:947] [late-mat] operator 4: not deferring — the pinned entry is not device-resident
+[2026-11-29 11:17:33.300] [info] [dynamic_filter_publisher.cpp:1083] [dynamic_filter_publication_session] construction started: 1 key(s), 2 batch(es) on 4 GPU(s).
+[2026-11-29 11:17:33.301] [info] [dynamic_filter_publisher.cpp:735] [dynamic_filter_publication_session] constructed filters published (Bloom arrays: none): 1 filter(s) pushed to 1 target(s), 1.1 ms after the final contribution.
+[2026-11-29 11:17:34.118] [warning] [sirius_physical_hash_join.cpp:1327] In sirius_physical_hash_join:get_next_task_input_data_for_build_probe: no schedulable partition (build/probe already drained) in operator 9
+[2026-11-29 11:17:34.118] [warning] [sirius_physical_hash_join.cpp:1327] In sirius_physical_hash_join:get_next_task_input_data_for_build_probe: no schedulable partition (build/probe already drained) in operator 9
+[2026-11-29 11:17:34.118] [warning] [sirius_physical_hash_join.cpp:1327] In sirius_physical_hash_join:get_next_task_input_data_for_build_probe: no schedulable partition (build/probe already drained) in operator 9
+[2026-11-29 11:17:34.123] [info] [readahead_scan_manager.cpp:159] [readahead] issued=0[prefetched=0 wait_for_prefetch=0] skipped=0[memory_pressure=0 fell_behind=0 nothing_to_issue=0] candidates=0[dropped_expired=0 dropped_fell_behind=0] operators_drained=2 pacing[memory_retries=0 idle_polls=2 gate_timeouts=0] executor_reads=0[borrowed=0]
+[2026-11-29 11:17:34.124] [info] [sirius_context.cpp:659] QueryEnd
+[2026-11-29 11:17:34.124] [info] [readahead_scan_manager.cpp:159] [readahead] issued=0[prefetched=0 wait_for_prefetch=0] skipped=0[memory_pressure=0 fell_behind=0 nothing_to_issue=0] candidates=0[dropped_expired=0 dropped_fell_behind=0] operators_drained=2 pacing[memory_retries=0 idle_polls=2 gate_timeouts=0] executor_reads=0[borrowed=0]
+[2026-11-29 11:17:34.124] [info] [sirius_context.cpp:292] [host_pool] HOST:0 QueryEnd instance=0x765765596db0 connection=1 window=6 query=16 allocated=119754719232 bytes peak=119764156416 bytes free_blocks=420
+[2026-11-29 11:17:34.124] [info] [sirius_context.cpp:307] [gpu_pool] GPU:0 QueryEnd instance=0x765765596db0 connection=1 window=6 query=16 allocated=0 bytes peak=52443659788 bytes reserved=0 bytes
+[2026-11-29 11:17:34.124] [info] [sirius_context.cpp:307] [gpu_pool] GPU:1 QueryEnd instance=0x765765596db0 connection=1 window=6 query=16 allocated=0 bytes peak=52439350667 bytes reserved=0 bytes
+[2026-11-29 11:17:34.124] [info] [sirius_context.cpp:307] [gpu_pool] GPU:2 QueryEnd instance=0x765765596db0 connection=1 window=6 query=16 allocated=0 bytes peak=52447108695 bytes reserved=0 bytes
+[2026-11-29 11:17:34.124] [info] [sirius_context.cpp:307] [gpu_pool] GPU:3 QueryEnd instance=0x765765596db0 connection=1 window=6 query=16 allocated=0 bytes peak=52447108695 bytes reserved=0 bytes
+[2026-11-29 11:17:34.124] [info] [sirius_context.cpp:794] [window] end instance=0x765765596db0 connection=1 window=6 query=16 outcome=ok
+[2026-11-29 11:17:34.124] [info] [physical_sirius_execution.cpp:613] Transparent GPU execution: query completed
+[2026-11-29 11:17:34.125] [info] [sirius_context.cpp:369] QueryBegin: instance=0x765765596db0 connection=1 query=17 SQL: SET gpu_execution = true;
+[2026-11-29 11:17:34.125] [info] [sirius_context.cpp:369] QueryBegin: instance=0x765765596db0 connection=1 query=18 SQL: select sum(l.l_extendedprice* (1 - l.l_discount)) as revenue from lineitem l, part p where ( p.p_partkey = l.l_partkey and p.p_brand = 'Brand#41' and p.p_container in ('SM CASE', 'SM BOX', 'SM PACK', 'SM PKG') and l.l_quantity >= 2 and l.l_quantity <= 2 + 10 and p.p_size between 1 and 5 and l.l_shipmode in ('AIR', 'AIR REG') and l.l_shipinstruct = 'DELIVER IN PERSON' ) or ( p.p_partkey = l.l_partkey and p.p_brand = 'Brand#13' and p.p_container in ('MED BAG', 'MED BOX', 'MED PKG', 'MED PACK') and l.l_quantity >= 14 and l.l_quantity <= 14 + 10 and p.p_size between 1 and 10 and l.l_shipmode in ('AIR', 'AIR REG') and l.l_shipinstruct = 'DELIVER IN PERSON' ) or ( p.p_partkey = l.l_partkey and p.p_brand = 'Brand#55' and p.p_container in ('LG CASE', 'LG BOX', 'LG PACK', 'LG PKG') and l.l_quantity >= 23 and l.l_quantity <= 23 + 10 and p.p_size between 1 and 15 and l.l_shipmode in ('AIR', 'AIR REG') and l.l_shipinstruct = 'DELIVER IN PERSON' )
+[2026-11-29 11:17:34.134] [info] [sirius_plan_comparison_join.cpp:842] [sirius_plan_comparison_join] Wired hash join with 1 dynamic-filter probe target(s) (1 scan-bound, 0 join-edge; evidence=filtered; build est 7999998 rows).
+[2026-11-29 11:17:34.134] [info] [sirius_context.cpp:2311] Transparent execution: Sirius physical plan generated successfully
+[2026-11-29 11:17:34.134] [info] [sirius_context.cpp:2349] Transparent execution: physical plan replaced with GPU operator
+[2026-11-29 11:17:34.134] [info] [physical_sirius_execution.cpp:260] Transparent GPU execution: executing query
+[2026-11-29 11:17:34.134] [info] [sirius_context.cpp:794] [window] begin instance=0x765765596db0 connection=1 window=8 query=18 outcome=-
+[2026-11-29 11:17:34.134] [info] [sirius_context.cpp:292] [host_pool] HOST:0 QueryBegin instance=0x765765596db0 connection=1 window=8 query=18 allocated=119754719232 bytes peak=119764156416 bytes free_blocks=420
+[2026-11-29 11:17:34.134] [info] [sirius_context.cpp:307] [gpu_pool] GPU:0 QueryBegin instance=0x765765596db0 connection=1 window=8 query=18 allocated=0 bytes peak=52443659788 bytes reserved=0 bytes
+[2026-11-29 11:17:34.134] [info] [sirius_context.cpp:307] [gpu_pool] GPU:1 QueryBegin instance=0x765765596db0 connection=1 window=8 query=18 allocated=0 bytes peak=52439350667 bytes reserved=0 bytes
+[2026-11-29 11:17:34.134] [info] [sirius_context.cpp:307] [gpu_pool] GPU:2 QueryBegin instance=0x765765596db0 connection=1 window=8 query=18 allocated=0 bytes peak=52447108695 bytes reserved=0 bytes
+[2026-11-29 11:17:34.134] [info] [sirius_context.cpp:307] [gpu_pool] GPU:3 QueryBegin instance=0x765765596db0 connection=1 window=8 query=18 allocated=0 bytes peak=52447108695 bytes reserved=0 bytes
+[2026-11-29 11:17:34.134] [info] [sirius_context.cpp:605] QueryBegin: transparent_execution
+[2026-11-29 11:17:34.134] [info] [physical_sirius_execution.cpp:355] Transparent execution: reusing finalize-validated Sirius plan
+[2026-11-29 11:17:34.134] [info] [sirius_engine.cpp:394] [gpu_alloc] query allocated 4 GPU(s): [0, 1, 2, 3]
+[2026-11-29 11:17:34.135] [info] [sirius_engine.cpp:446] Query Plan:
+=== Pipeline Overview ===
+Pipeline #0: GPU_SCAN (id=0) -> FILTER (id=1)
+  Output: -> PARTITION [port: default, barrier: FULL]
+Pipeline #1: PARTITION (id=2)
+  Input: <- Pipeline #0 [on: PARTITION (id=2), port: default, barrier: FULL]
+  Dependencies: Pipeline #0
+  Output: -> CONCAT [port: default, barrier: PARTIAL]
+Pipeline #2: CONCAT (id=3)
+  Input: <- Pipeline #1 [on: CONCAT (id=3), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #1
+  Output: -> HASH_JOIN [port: build, barrier: PARTIAL]
+Pipeline #3: GPU_SCAN (id=4) -> DYNAMIC_FILTER (id=5) -> FILTER (id=6)
+  Output: -> PARTITION [port: default, barrier: PARTIAL]
+Pipeline #4: PARTITION (id=7)
+  Input: <- Pipeline #3 [on: PARTITION (id=7), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #3
+  Output: -> CONCAT [port: default, barrier: PARTIAL]
+Pipeline #5: CONCAT (id=8)
+  Input: <- Pipeline #4 [on: CONCAT (id=8), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #4
+  Output: -> HASH_JOIN [port: default, barrier: PARTIAL]
+Pipeline #6: HASH_JOIN (id=9) -> FILTER (id=10) -> PROJECTION (id=11) -> UNGROUPED_AGGREGATE (id=12)
+  Input: <- Pipeline #2 [on: HASH_JOIN (id=9), port: build, barrier: PARTIAL]
+  Input: <- Pipeline #5 [on: HASH_JOIN (id=9), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #2, Pipeline #5
+  Output: -> MERGE_AGGREGATE [port: default, barrier: FULL]
+Pipeline #7: MERGE_AGGREGATE (id=13)
+  Input: <- Pipeline #6 [on: MERGE_AGGREGATE (id=13), port: default, barrier: FULL]
+  Dependencies: Pipeline #6
+  Output: -> RESULT_COLLECTOR [port: default, barrier: FULL]
+Pipeline #8: RESULT_COLLECTOR (id=14)
+  Input: <- Pipeline #7 [on: RESULT_COLLECTOR (id=14), port: default, barrier: FULL]
+  Dependencies: Pipeline #7
+
+=== Query Plan DAG ===
+┌─────────────────────────────┐                               
+│ Pipeline #8                 │                               
+│ RESULT_COLLECTOR (id=14)    │                               
+│ Input(#7): FULL             │                               
+└──────────────┬──────────────┘                               
+               │                                              
+┌─────────────────────────────┐                               
+│ Pipeline #7                 │                               
+│ MERGE_AGGREGATE (id=13)     │                               
+│ Input(#6): FULL             │                               
+└──────────────┬──────────────┘                               
+               │                                              
+┌─────────────────────────────┐                               
+│ Pipeline #6                 │                               
+│ UNGROUPED_AGGREGATE (id=12) │                               
+│ PROJECTION (id=11)          │                               
+│ FILTER (id=10)              │                               
+│ HASH_JOIN (id=9)            │                               
+│   type: INNER               │                               
+│ Input(#2): PARTIAL          │                               
+│ Input(#5): PARTIAL          │                               
+└──────────────┬──────────────┘                               
+               ┌──────────────────────────────┐               
+               │                              │               
+┌─────────────────────────────┐┌─────────────────────────────┐
+│ Pipeline #2                 ││ Pipeline #5                 │
+│ CONCAT (id=3)               ││ CONCAT (id=8)               │
+│ Input(#1): PARTIAL          ││ Input(#4): PARTIAL          │
+└──────────────┬──────────────┘└──────────────┬──────────────┘
+               │                              │               
+┌─────────────────────────────┐┌─────────────────────────────┐
+│ Pipeline #1                 ││ Pipeline #4                 │
+│ PARTITION (id=2)            ││ PARTITION (id=7)            │
+│ Input(#0): FULL             ││ Input(#3): PARTIAL          │
+└──────────────┬──────────────┘└──────────────┬──────────────┘
+               │                              │               
+┌─────────────────────────────┐┌─────────────────────────────┐
+│ Pipeline #0                 ││ Pipeline #3                 │
+│ FILTER (id=1)               ││ FILTER (id=6)               │
+│ GPU_SCAN (id=0)             ││ DYNAMIC_FILTER (id=5)       │
+│                             ││ GPU_SCAN (id=4)             │
+└─────────────────────────────┘└─────────────────────────────┘
+
+[2026-11-29 11:17:34.135] [info] [sirius_engine.cpp:263] query 8 telemetry_query=01a227064d3675cb886a02cb7c0f0369
+[2026-11-29 11:17:34.135] [info] [sirius_scan_manager.cpp:1648] [sirius_scan_manager] cache summary: fs_cache: global[reads=29016 hits=0 h2d=0 miss=78800 evictions=0] last_cycle[reads=0 hits=0 h2d=0 miss=0 evictions=0]
+[2026-11-29 11:17:34.135] [info] [sirius_scan_manager.cpp:4511] [sirius_scan_manager] assigned pinned entry 'part' to operator '0'
+[2026-11-29 11:17:34.135] [info] [sirius_scan_manager.cpp:4511] [sirius_scan_manager] assigned pinned entry 'lineitem' to operator '4'
+[2026-11-29 11:17:34.135] [info] [sirius_scan_manager.cpp:947] [late-mat] operator 0: not deferring — the pinned entry is not device-resident
+[2026-11-29 11:17:34.135] [info] [sirius_scan_manager.cpp:947] [late-mat] operator 4: not deferring — the pinned entry is not device-resident
+[2026-11-29 11:17:34.179] [info] [dynamic_filter_publisher.cpp:1083] [dynamic_filter_publication_session] construction started: 1 key(s), 2 batch(es) on 4 GPU(s).
+[2026-11-29 11:17:34.180] [info] [dynamic_filter_publisher.cpp:735] [dynamic_filter_publication_session] constructed filters published (Bloom arrays: none): 1 filter(s) pushed to 1 target(s), 1.0 ms after the final contribution.
+[2026-11-29 11:17:34.997] [warning] [sirius_physical_hash_join.cpp:1327] In sirius_physical_hash_join:get_next_task_input_data_for_build_probe: no schedulable partition (build/probe already drained) in operator 9
+[2026-11-29 11:17:34.998] [warning] [sirius_physical_hash_join.cpp:1327] In sirius_physical_hash_join:get_next_task_input_data_for_build_probe: no schedulable partition (build/probe already drained) in operator 9
+[2026-11-29 11:17:34.998] [warning] [sirius_physical_hash_join.cpp:1327] In sirius_physical_hash_join:get_next_task_input_data_for_build_probe: no schedulable partition (build/probe already drained) in operator 9
+[2026-11-29 11:17:35.003] [info] [readahead_scan_manager.cpp:159] [readahead] issued=0[prefetched=0 wait_for_prefetch=0] skipped=0[memory_pressure=0 fell_behind=0 nothing_to_issue=0] candidates=0[dropped_expired=0 dropped_fell_behind=0] operators_drained=2 pacing[memory_retries=0 idle_polls=2 gate_timeouts=0] executor_reads=0[borrowed=0]
+[2026-11-29 11:17:35.003] [info] [sirius_context.cpp:659] QueryEnd
+[2026-11-29 11:17:35.003] [info] [readahead_scan_manager.cpp:159] [readahead] issued=0[prefetched=0 wait_for_prefetch=0] skipped=0[memory_pressure=0 fell_behind=0 nothing_to_issue=0] candidates=0[dropped_expired=0 dropped_fell_behind=0] operators_drained=2 pacing[memory_retries=0 idle_polls=2 gate_timeouts=0] executor_reads=0[borrowed=0]
+[2026-11-29 11:17:35.003] [info] [sirius_context.cpp:292] [host_pool] HOST:0 QueryEnd instance=0x765765596db0 connection=1 window=8 query=18 allocated=119754719232 bytes peak=119764156416 bytes free_blocks=420
+[2026-11-29 11:17:35.003] [info] [sirius_context.cpp:307] [gpu_pool] GPU:0 QueryEnd instance=0x765765596db0 connection=1 window=8 query=18 allocated=0 bytes peak=52443659788 bytes reserved=0 bytes
+[2026-11-29 11:17:35.003] [info] [sirius_context.cpp:307] [gpu_pool] GPU:1 QueryEnd instance=0x765765596db0 connection=1 window=8 query=18 allocated=0 bytes peak=52447108695 bytes reserved=0 bytes
+[2026-11-29 11:17:35.003] [info] [sirius_context.cpp:307] [gpu_pool] GPU:2 QueryEnd instance=0x765765596db0 connection=1 window=8 query=18 allocated=0 bytes peak=52447108695 bytes reserved=0 bytes
+[2026-11-29 11:17:35.003] [info] [sirius_context.cpp:307] [gpu_pool] GPU:3 QueryEnd instance=0x765765596db0 connection=1 window=8 query=18 allocated=0 bytes peak=52447108695 bytes reserved=0 bytes
+[2026-11-29 11:17:35.003] [info] [sirius_context.cpp:794] [window] end instance=0x765765596db0 connection=1 window=8 query=18 outcome=ok
+[2026-11-29 11:17:35.003] [info] [physical_sirius_execution.cpp:613] Transparent GPU execution: query completed
+[2026-11-29 11:17:35.004] [info] [sirius_context.cpp:369] QueryBegin: instance=0x765765596db0 connection=1 query=19 SQL: SET gpu_execution = true;
+[2026-11-29 11:17:35.005] [info] [sirius_context.cpp:369] QueryBegin: instance=0x765765596db0 connection=1 query=20 SQL: select sum(l.l_extendedprice* (1 - l.l_discount)) as revenue from lineitem l, part p where ( p.p_partkey = l.l_partkey and p.p_brand = 'Brand#41' and p.p_container in ('SM CASE', 'SM BOX', 'SM PACK', 'SM PKG') and l.l_quantity >= 2 and l.l_quantity <= 2 + 10 and p.p_size between 1 and 5 and l.l_shipmode in ('AIR', 'AIR REG') and l.l_shipinstruct = 'DELIVER IN PERSON' ) or ( p.p_partkey = l.l_partkey and p.p_brand = 'Brand#13' and p.p_container in ('MED BAG', 'MED BOX', 'MED PKG', 'MED PACK') and l.l_quantity >= 14 and l.l_quantity <= 14 + 10 and p.p_size between 1 and 10 and l.l_shipmode in ('AIR', 'AIR REG') and l.l_shipinstruct = 'DELIVER IN PERSON' ) or ( p.p_partkey = l.l_partkey and p.p_brand = 'Brand#55' and p.p_container in ('LG CASE', 'LG BOX', 'LG PACK', 'LG PKG') and l.l_quantity >= 23 and l.l_quantity <= 23 + 10 and p.p_size between 1 and 15 and l.l_shipmode in ('AIR', 'AIR REG') and l.l_shipinstruct = 'DELIVER IN PERSON' )
+[2026-11-29 11:17:35.013] [info] [sirius_plan_comparison_join.cpp:842] [sirius_plan_comparison_join] Wired hash join with 1 dynamic-filter probe target(s) (1 scan-bound, 0 join-edge; evidence=filtered; build est 7999998 rows).
+[2026-11-29 11:17:35.013] [info] [sirius_context.cpp:2311] Transparent execution: Sirius physical plan generated successfully
+[2026-11-29 11:17:35.013] [info] [sirius_context.cpp:2349] Transparent execution: physical plan replaced with GPU operator
+[2026-11-29 11:17:35.014] [info] [physical_sirius_execution.cpp:260] Transparent GPU execution: executing query
+[2026-11-29 11:17:35.014] [info] [sirius_context.cpp:794] [window] begin instance=0x765765596db0 connection=1 window=10 query=20 outcome=-
+[2026-11-29 11:17:35.014] [info] [sirius_context.cpp:292] [host_pool] HOST:0 QueryBegin instance=0x765765596db0 connection=1 window=10 query=20 allocated=119754719232 bytes peak=119764156416 bytes free_blocks=420
+[2026-11-29 11:17:35.014] [info] [sirius_context.cpp:307] [gpu_pool] GPU:0 QueryBegin instance=0x765765596db0 connection=1 window=10 query=20 allocated=0 bytes peak=52443659788 bytes reserved=0 bytes
+[2026-11-29 11:17:35.014] [info] [sirius_context.cpp:307] [gpu_pool] GPU:1 QueryBegin instance=0x765765596db0 connection=1 window=10 query=20 allocated=0 bytes peak=52447108695 bytes reserved=0 bytes
+[2026-11-29 11:17:35.014] [info] [sirius_context.cpp:307] [gpu_pool] GPU:2 QueryBegin instance=0x765765596db0 connection=1 window=10 query=20 allocated=0 bytes peak=52447108695 bytes reserved=0 bytes
+[2026-11-29 11:17:35.014] [info] [sirius_context.cpp:307] [gpu_pool] GPU:3 QueryBegin instance=0x765765596db0 connection=1 window=10 query=20 allocated=0 bytes peak=52447108695 bytes reserved=0 bytes
+[2026-11-29 11:17:35.014] [info] [sirius_context.cpp:605] QueryBegin: transparent_execution
+[2026-11-29 11:17:35.014] [info] [physical_sirius_execution.cpp:355] Transparent execution: reusing finalize-validated Sirius plan
+[2026-11-29 11:17:35.014] [info] [sirius_engine.cpp:394] [gpu_alloc] query allocated 4 GPU(s): [0, 1, 2, 3]
+[2026-11-29 11:17:35.014] [info] [sirius_engine.cpp:446] Query Plan:
+=== Pipeline Overview ===
+Pipeline #0: GPU_SCAN (id=0) -> FILTER (id=1)
+  Output: -> PARTITION [port: default, barrier: FULL]
+Pipeline #1: PARTITION (id=2)
+  Input: <- Pipeline #0 [on: PARTITION (id=2), port: default, barrier: FULL]
+  Dependencies: Pipeline #0
+  Output: -> CONCAT [port: default, barrier: PARTIAL]
+Pipeline #2: CONCAT (id=3)
+  Input: <- Pipeline #1 [on: CONCAT (id=3), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #1
+  Output: -> HASH_JOIN [port: build, barrier: PARTIAL]
+Pipeline #3: GPU_SCAN (id=4) -> DYNAMIC_FILTER (id=5) -> FILTER (id=6)
+  Output: -> PARTITION [port: default, barrier: PARTIAL]
+Pipeline #4: PARTITION (id=7)
+  Input: <- Pipeline #3 [on: PARTITION (id=7), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #3
+  Output: -> CONCAT [port: default, barrier: PARTIAL]
+Pipeline #5: CONCAT (id=8)
+  Input: <- Pipeline #4 [on: CONCAT (id=8), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #4
+  Output: -> HASH_JOIN [port: default, barrier: PARTIAL]
+Pipeline #6: HASH_JOIN (id=9) -> FILTER (id=10) -> PROJECTION (id=11) -> UNGROUPED_AGGREGATE (id=12)
+  Input: <- Pipeline #2 [on: HASH_JOIN (id=9), port: build, barrier: PARTIAL]
+  Input: <- Pipeline #5 [on: HASH_JOIN (id=9), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #2, Pipeline #5
+  Output: -> MERGE_AGGREGATE [port: default, barrier: FULL]
+Pipeline #7: MERGE_AGGREGATE (id=13)
+  Input: <- Pipeline #6 [on: MERGE_AGGREGATE (id=13), port: default, barrier: FULL]
+  Dependencies: Pipeline #6
+  Output: -> RESULT_COLLECTOR [port: default, barrier: FULL]
+Pipeline #8: RESULT_COLLECTOR (id=14)
+  Input: <- Pipeline #7 [on: RESULT_COLLECTOR (id=14), port: default, barrier: FULL]
+  Dependencies: Pipeline #7
+
+=== Query Plan DAG ===
+┌─────────────────────────────┐                               
+│ Pipeline #8                 │                               
+│ RESULT_COLLECTOR (id=14)    │                               
+│ Input(#7): FULL             │                               
+└──────────────┬──────────────┘                               
+               │                                              
+┌─────────────────────────────┐                               
+│ Pipeline #7                 │                               
+│ MERGE_AGGREGATE (id=13)     │                               
+│ Input(#6): FULL             │                               
+└──────────────┬──────────────┘                               
+               │                                              
+┌─────────────────────────────┐                               
+│ Pipeline #6                 │                               
+│ UNGROUPED_AGGREGATE (id=12) │                               
+│ PROJECTION (id=11)          │                               
+│ FILTER (id=10)              │                               
+│ HASH_JOIN (id=9)            │                               
+│   type: INNER               │                               
+│ Input(#2): PARTIAL          │                               
+│ Input(#5): PARTIAL          │                               
+└──────────────┬──────────────┘                               
+               ┌──────────────────────────────┐               
+               │                              │               
+┌─────────────────────────────┐┌─────────────────────────────┐
+│ Pipeline #2                 ││ Pipeline #5                 │
+│ CONCAT (id=3)               ││ CONCAT (id=8)               │
+│ Input(#1): PARTIAL          ││ Input(#4): PARTIAL          │
+└──────────────┬──────────────┘└──────────────┬──────────────┘
+               │                              │               
+┌─────────────────────────────┐┌─────────────────────────────┐
+│ Pipeline #1                 ││ Pipeline #4                 │
+│ PARTITION (id=2)            ││ PARTITION (id=7)            │
+│ Input(#0): FULL             ││ Input(#3): PARTIAL          │
+└──────────────┬──────────────┘└──────────────┬──────────────┘
+               │                              │               
+┌─────────────────────────────┐┌─────────────────────────────┐
+│ Pipeline #0                 ││ Pipeline #3                 │
+│ FILTER (id=1)               ││ FILTER (id=6)               │
+│ GPU_SCAN (id=0)             ││ DYNAMIC_FILTER (id=5)       │
+│                             ││ GPU_SCAN (id=4)             │
+└─────────────────────────────┘└─────────────────────────────┘
+
+[2026-11-29 11:17:35.014] [info] [sirius_engine.cpp:263] query 10 telemetry_query=01a2270650a673c68a830605db1717c2
+[2026-11-29 11:17:35.014] [info] [sirius_scan_manager.cpp:1648] [sirius_scan_manager] cache summary: fs_cache: global[reads=29016 hits=0 h2d=0 miss=78800 evictions=0] last_cycle[reads=0 hits=0 h2d=0 miss=0 evictions=0]
+[2026-11-29 11:17:35.014] [info] [sirius_scan_manager.cpp:4511] [sirius_scan_manager] assigned pinned entry 'part' to operator '0'
+[2026-11-29 11:17:35.014] [info] [sirius_scan_manager.cpp:4511] [sirius_scan_manager] assigned pinned entry 'lineitem' to operator '4'
+[2026-11-29 11:17:35.014] [info] [sirius_scan_manager.cpp:947] [late-mat] operator 0: not deferring — the pinned entry is not device-resident
+[2026-11-29 11:17:35.014] [info] [sirius_scan_manager.cpp:947] [late-mat] operator 4: not deferring — the pinned entry is not device-resident
+[2026-11-29 11:17:35.046] [info] [dynamic_filter_publisher.cpp:1083] [dynamic_filter_publication_session] construction started: 1 key(s), 2 batch(es) on 4 GPU(s).
+[2026-11-29 11:17:35.047] [info] [dynamic_filter_publisher.cpp:735] [dynamic_filter_publication_session] constructed filters published (Bloom arrays: none): 1 filter(s) pushed to 1 target(s), 1.1 ms after the final contribution.
+[2026-11-29 11:17:35.865] [warning] [sirius_physical_hash_join.cpp:1327] In sirius_physical_hash_join:get_next_task_input_data_for_build_probe: no schedulable partition (build/probe already drained) in operator 9
+[2026-11-29 11:17:35.865] [warning] [sirius_physical_hash_join.cpp:1327] In sirius_physical_hash_join:get_next_task_input_data_for_build_probe: no schedulable partition (build/probe already drained) in operator 9
+[2026-11-29 11:17:35.870] [info] [readahead_scan_manager.cpp:159] [readahead] issued=0[prefetched=0 wait_for_prefetch=0] skipped=0[memory_pressure=0 fell_behind=0 nothing_to_issue=0] candidates=0[dropped_expired=0 dropped_fell_behind=0] operators_drained=2 pacing[memory_retries=0 idle_polls=2 gate_timeouts=0] executor_reads=0[borrowed=0]
+[2026-11-29 11:17:35.870] [info] [sirius_context.cpp:659] QueryEnd
+[2026-11-29 11:17:35.870] [info] [readahead_scan_manager.cpp:159] [readahead] issued=0[prefetched=0 wait_for_prefetch=0] skipped=0[memory_pressure=0 fell_behind=0 nothing_to_issue=0] candidates=0[dropped_expired=0 dropped_fell_behind=0] operators_drained=2 pacing[memory_retries=0 idle_polls=2 gate_timeouts=0] executor_reads=0[borrowed=0]
+[2026-11-29 11:17:35.870] [info] [sirius_context.cpp:292] [host_pool] HOST:0 QueryEnd instance=0x765765596db0 connection=1 window=10 query=20 allocated=119754719232 bytes peak=119765204992 bytes free_blocks=420
+[2026-11-29 11:17:35.870] [info] [sirius_context.cpp:307] [gpu_pool] GPU:0 QueryEnd instance=0x765765596db0 connection=1 window=10 query=20 allocated=0 bytes peak=52447108695 bytes reserved=0 bytes
+[2026-11-29 11:17:35.870] [info] [sirius_context.cpp:307] [gpu_pool] GPU:1 QueryEnd instance=0x765765596db0 connection=1 window=10 query=20 allocated=0 bytes peak=52447108695 bytes reserved=0 bytes
+[2026-11-29 11:17:35.870] [info] [sirius_context.cpp:307] [gpu_pool] GPU:2 QueryEnd instance=0x765765596db0 connection=1 window=10 query=20 allocated=0 bytes peak=52447108695 bytes reserved=0 bytes
+[2026-11-29 11:17:35.870] [info] [sirius_context.cpp:307] [gpu_pool] GPU:3 QueryEnd instance=0x765765596db0 connection=1 window=10 query=20 allocated=0 bytes peak=52447108695 bytes reserved=0 bytes
+[2026-11-29 11:17:35.870] [info] [sirius_context.cpp:794] [window] end instance=0x765765596db0 connection=1 window=10 query=20 outcome=ok
+[2026-11-29 11:17:35.870] [info] [physical_sirius_execution.cpp:613] Transparent GPU execution: query completed
+[2026-11-29 11:17:35.871] [info] [sirius_context.cpp:369] QueryBegin: instance=0x765765596db0 connection=1 query=21 SQL: SET gpu_execution = true;
+[2026-11-29 11:17:35.872] [info] [sirius_context.cpp:369] QueryBegin: instance=0x765765596db0 connection=1 query=22 SQL: select sum(l.l_extendedprice* (1 - l.l_discount)) as revenue from lineitem l, part p where ( p.p_partkey = l.l_partkey and p.p_brand = 'Brand#41' and p.p_container in ('SM CASE', 'SM BOX', 'SM PACK', 'SM PKG') and l.l_quantity >= 2 and l.l_quantity <= 2 + 10 and p.p_size between 1 and 5 and l.l_shipmode in ('AIR', 'AIR REG') and l.l_shipinstruct = 'DELIVER IN PERSON' ) or ( p.p_partkey = l.l_partkey and p.p_brand = 'Brand#13' and p.p_container in ('MED BAG', 'MED BOX', 'MED PKG', 'MED PACK') and l.l_quantity >= 14 and l.l_quantity <= 14 + 10 and p.p_size between 1 and 10 and l.l_shipmode in ('AIR', 'AIR REG') and l.l_shipinstruct = 'DELIVER IN PERSON' ) or ( p.p_partkey = l.l_partkey and p.p_brand = 'Brand#55' and p.p_container in ('LG CASE', 'LG BOX', 'LG PACK', 'LG PKG') and l.l_quantity >= 23 and l.l_quantity <= 23 + 10 and p.p_size between 1 and 15 and l.l_shipmode in ('AIR', 'AIR REG') and l.l_shipinstruct = 'DELIVER IN PERSON' )
+[2026-11-29 11:17:35.880] [info] [sirius_plan_comparison_join.cpp:842] [sirius_plan_comparison_join] Wired hash join with 1 dynamic-filter probe target(s) (1 scan-bound, 0 join-edge; evidence=filtered; build est 7999998 rows).
+[2026-11-29 11:17:35.881] [info] [sirius_context.cpp:2311] Transparent execution: Sirius physical plan generated successfully
+[2026-11-29 11:17:35.881] [info] [sirius_context.cpp:2349] Transparent execution: physical plan replaced with GPU operator
+[2026-11-29 11:17:35.881] [info] [physical_sirius_execution.cpp:260] Transparent GPU execution: executing query
+[2026-11-29 11:17:35.881] [info] [sirius_context.cpp:794] [window] begin instance=0x765765596db0 connection=1 window=12 query=22 outcome=-
+[2026-11-29 11:17:35.881] [info] [sirius_context.cpp:292] [host_pool] HOST:0 QueryBegin instance=0x765765596db0 connection=1 window=12 query=22 allocated=119754719232 bytes peak=119765204992 bytes free_blocks=420
+[2026-11-29 11:17:35.881] [info] [sirius_context.cpp:307] [gpu_pool] GPU:0 QueryBegin instance=0x765765596db0 connection=1 window=12 query=22 allocated=0 bytes peak=52447108695 bytes reserved=0 bytes
+[2026-11-29 11:17:35.881] [info] [sirius_context.cpp:307] [gpu_pool] GPU:1 QueryBegin instance=0x765765596db0 connection=1 window=12 query=22 allocated=0 bytes peak=52447108695 bytes reserved=0 bytes
+[2026-11-29 11:17:35.881] [info] [sirius_context.cpp:307] [gpu_pool] GPU:2 QueryBegin instance=0x765765596db0 connection=1 window=12 query=22 allocated=0 bytes peak=52447108695 bytes reserved=0 bytes
+[2026-11-29 11:17:35.881] [info] [sirius_context.cpp:307] [gpu_pool] GPU:3 QueryBegin instance=0x765765596db0 connection=1 window=12 query=22 allocated=0 bytes peak=52447108695 bytes reserved=0 bytes
+[2026-11-29 11:17:35.881] [info] [sirius_context.cpp:605] QueryBegin: transparent_execution
+[2026-11-29 11:17:35.881] [info] [physical_sirius_execution.cpp:355] Transparent execution: reusing finalize-validated Sirius plan
+[2026-11-29 11:17:35.881] [info] [sirius_engine.cpp:394] [gpu_alloc] query allocated 4 GPU(s): [0, 1, 2, 3]
+[2026-11-29 11:17:35.881] [info] [sirius_engine.cpp:446] Query Plan:
+=== Pipeline Overview ===
+Pipeline #0: GPU_SCAN (id=0) -> FILTER (id=1)
+  Output: -> PARTITION [port: default, barrier: FULL]
+Pipeline #1: PARTITION (id=2)
+  Input: <- Pipeline #0 [on: PARTITION (id=2), port: default, barrier: FULL]
+  Dependencies: Pipeline #0
+  Output: -> CONCAT [port: default, barrier: PARTIAL]
+Pipeline #2: CONCAT (id=3)
+  Input: <- Pipeline #1 [on: CONCAT (id=3), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #1
+  Output: -> HASH_JOIN [port: build, barrier: PARTIAL]
+Pipeline #3: GPU_SCAN (id=4) -> DYNAMIC_FILTER (id=5) -> FILTER (id=6)
+  Output: -> PARTITION [port: default, barrier: PARTIAL]
+Pipeline #4: PARTITION (id=7)
+  Input: <- Pipeline #3 [on: PARTITION (id=7), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #3
+  Output: -> CONCAT [port: default, barrier: PARTIAL]
+Pipeline #5: CONCAT (id=8)
+  Input: <- Pipeline #4 [on: CONCAT (id=8), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #4
+  Output: -> HASH_JOIN [port: default, barrier: PARTIAL]
+Pipeline #6: HASH_JOIN (id=9) -> FILTER (id=10) -> PROJECTION (id=11) -> UNGROUPED_AGGREGATE (id=12)
+  Input: <- Pipeline #2 [on: HASH_JOIN (id=9), port: build, barrier: PARTIAL]
+  Input: <- Pipeline #5 [on: HASH_JOIN (id=9), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #2, Pipeline #5
+  Output: -> MERGE_AGGREGATE [port: default, barrier: FULL]
+Pipeline #7: MERGE_AGGREGATE (id=13)
+  Input: <- Pipeline #6 [on: MERGE_AGGREGATE (id=13), port: default, barrier: FULL]
+  Dependencies: Pipeline #6
+  Output: -> RESULT_COLLECTOR [port: default, barrier: FULL]
+Pipeline #8: RESULT_COLLECTOR (id=14)
+  Input: <- Pipeline #7 [on: RESULT_COLLECTOR (id=14), port: default, barrier: FULL]
+  Dependencies: Pipeline #7
+
+=== Query Plan DAG ===
+┌─────────────────────────────┐                               
+│ Pipeline #8                 │                               
+│ RESULT_COLLECTOR (id=14)    │                               
+│ Input(#7): FULL             │                               
+└──────────────┬──────────────┘                               
+               │                                              
+┌─────────────────────────────┐                               
+│ Pipeline #7                 │                               
+│ MERGE_AGGREGATE (id=13)     │                               
+│ Input(#6): FULL             │                               
+└──────────────┬──────────────┘                               
+               │                                              
+┌─────────────────────────────┐                               
+│ Pipeline #6                 │                               
+│ UNGROUPED_AGGREGATE (id=12) │                               
+│ PROJECTION (id=11)          │                               
+│ FILTER (id=10)              │                               
+│ HASH_JOIN (id=9)            │                               
+│   type: INNER               │                               
+│ Input(#2): PARTIAL          │                               
+│ Input(#5): PARTIAL          │                               
+└──────────────┬──────────────┘                               
+               ┌──────────────────────────────┐               
+               │                              │               
+┌─────────────────────────────┐┌─────────────────────────────┐
+│ Pipeline #2                 ││ Pipeline #5                 │
+│ CONCAT (id=3)               ││ CONCAT (id=8)               │
+│ Input(#1): PARTIAL          ││ Input(#4): PARTIAL          │
+└──────────────┬──────────────┘└──────────────┬──────────────┘
+               │                              │               
+┌─────────────────────────────┐┌─────────────────────────────┐
+│ Pipeline #1                 ││ Pipeline #4                 │
+│ PARTITION (id=2)            ││ PARTITION (id=7)            │
+│ Input(#0): FULL             ││ Input(#3): PARTIAL          │
+└──────────────┬──────────────┘└──────────────┬──────────────┘
+               │                              │               
+┌─────────────────────────────┐┌─────────────────────────────┐
+│ Pipeline #0                 ││ Pipeline #3                 │
+│ FILTER (id=1)               ││ FILTER (id=6)               │
+│ GPU_SCAN (id=0)             ││ DYNAMIC_FILTER (id=5)       │
+│                             ││ GPU_SCAN (id=4)             │
+└─────────────────────────────┘└─────────────────────────────┘
+
+[2026-11-29 11:17:35.881] [info] [sirius_engine.cpp:263] query 12 telemetry_query=01a22706540970688fa13433cf1f892f
+[2026-11-29 11:17:35.881] [info] [sirius_scan_manager.cpp:1648] [sirius_scan_manager] cache summary: fs_cache: global[reads=29016 hits=0 h2d=0 miss=78800 evictions=0] last_cycle[reads=0 hits=0 h2d=0 miss=0 evictions=0]
+[2026-11-29 11:17:35.881] [info] [sirius_scan_manager.cpp:4511] [sirius_scan_manager] assigned pinned entry 'part' to operator '0'
+[2026-11-29 11:17:35.881] [info] [sirius_scan_manager.cpp:4511] [sirius_scan_manager] assigned pinned entry 'lineitem' to operator '4'
+[2026-11-29 11:17:35.881] [info] [sirius_scan_manager.cpp:947] [late-mat] operator 0: not deferring — the pinned entry is not device-resident
+[2026-11-29 11:17:35.881] [info] [sirius_scan_manager.cpp:947] [late-mat] operator 4: not deferring — the pinned entry is not device-resident
+[2026-11-29 11:17:35.915] [info] [dynamic_filter_publisher.cpp:1083] [dynamic_filter_publication_session] construction started: 1 key(s), 2 batch(es) on 4 GPU(s).
+[2026-11-29 11:17:35.916] [info] [dynamic_filter_publisher.cpp:735] [dynamic_filter_publication_session] constructed filters published (Bloom arrays: none): 1 filter(s) pushed to 1 target(s), 1.1 ms after the final contribution.
+[2026-11-29 11:17:36.735] [warning] [sirius_physical_hash_join.cpp:1327] In sirius_physical_hash_join:get_next_task_input_data_for_build_probe: no schedulable partition (build/probe already drained) in operator 9
+[2026-11-29 11:17:36.736] [warning] [sirius_physical_hash_join.cpp:1327] In sirius_physical_hash_join:get_next_task_input_data_for_build_probe: no schedulable partition (build/probe already drained) in operator 9
+[2026-11-29 11:17:36.736] [warning] [sirius_physical_hash_join.cpp:1327] In sirius_physical_hash_join:get_next_task_input_data_for_build_probe: no schedulable partition (build/probe already drained) in operator 9
+[2026-11-29 11:17:36.740] [info] [readahead_scan_manager.cpp:159] [readahead] issued=0[prefetched=0 wait_for_prefetch=0] skipped=0[memory_pressure=0 fell_behind=0 nothing_to_issue=0] candidates=0[dropped_expired=0 dropped_fell_behind=0] operators_drained=2 pacing[memory_retries=0 idle_polls=2 gate_timeouts=0] executor_reads=0[borrowed=0]
+[2026-11-29 11:17:36.741] [info] [sirius_context.cpp:659] QueryEnd
+[2026-11-29 11:17:36.741] [info] [readahead_scan_manager.cpp:159] [readahead] issued=0[prefetched=0 wait_for_prefetch=0] skipped=0[memory_pressure=0 fell_behind=0 nothing_to_issue=0] candidates=0[dropped_expired=0 dropped_fell_behind=0] operators_drained=2 pacing[memory_retries=0 idle_polls=2 gate_timeouts=0] executor_reads=0[borrowed=0]
+[2026-11-29 11:17:36.741] [info] [sirius_context.cpp:292] [host_pool] HOST:0 QueryEnd instance=0x765765596db0 connection=1 window=12 query=22 allocated=119754719232 bytes peak=119765204992 bytes free_blocks=420
+[2026-11-29 11:17:36.741] [info] [sirius_context.cpp:307] [gpu_pool] GPU:0 QueryEnd instance=0x765765596db0 connection=1 window=12 query=22 allocated=0 bytes peak=52447108695 bytes reserved=0 bytes
+[2026-11-29 11:17:36.741] [info] [sirius_context.cpp:307] [gpu_pool] GPU:1 QueryEnd instance=0x765765596db0 connection=1 window=12 query=22 allocated=0 bytes peak=52447108695 bytes reserved=0 bytes
+[2026-11-29 11:17:36.741] [info] [sirius_context.cpp:307] [gpu_pool] GPU:2 QueryEnd instance=0x765765596db0 connection=1 window=12 query=22 allocated=0 bytes peak=52447108695 bytes reserved=0 bytes
+[2026-11-29 11:17:36.741] [info] [sirius_context.cpp:307] [gpu_pool] GPU:3 QueryEnd instance=0x765765596db0 connection=1 window=12 query=22 allocated=0 bytes peak=52447108695 bytes reserved=0 bytes
+[2026-11-29 11:17:36.741] [info] [sirius_context.cpp:794] [window] end instance=0x765765596db0 connection=1 window=12 query=22 outcome=ok
+[2026-11-29 11:17:36.741] [info] [physical_sirius_execution.cpp:613] Transparent GPU execution: query completed
+[2026-11-29 11:17:36.742] [info] [sirius_context.cpp:369] QueryBegin: instance=0x765765596db0 connection=1 query=23 SQL: SET gpu_execution = true;
+[2026-11-29 11:17:36.742] [info] [sirius_context.cpp:369] QueryBegin: instance=0x765765596db0 connection=1 query=24 SQL: select sum(l.l_extendedprice* (1 - l.l_discount)) as revenue from lineitem l, part p where ( p.p_partkey = l.l_partkey and p.p_brand = 'Brand#41' and p.p_container in ('SM CASE', 'SM BOX', 'SM PACK', 'SM PKG') and l.l_quantity >= 2 and l.l_quantity <= 2 + 10 and p.p_size between 1 and 5 and l.l_shipmode in ('AIR', 'AIR REG') and l.l_shipinstruct = 'DELIVER IN PERSON' ) or ( p.p_partkey = l.l_partkey and p.p_brand = 'Brand#13' and p.p_container in ('MED BAG', 'MED BOX', 'MED PKG', 'MED PACK') and l.l_quantity >= 14 and l.l_quantity <= 14 + 10 and p.p_size between 1 and 10 and l.l_shipmode in ('AIR', 'AIR REG') and l.l_shipinstruct = 'DELIVER IN PERSON' ) or ( p.p_partkey = l.l_partkey and p.p_brand = 'Brand#55' and p.p_container in ('LG CASE', 'LG BOX', 'LG PACK', 'LG PKG') and l.l_quantity >= 23 and l.l_quantity <= 23 + 10 and p.p_size between 1 and 15 and l.l_shipmode in ('AIR', 'AIR REG') and l.l_shipinstruct = 'DELIVER IN PERSON' )
+[2026-11-29 11:17:36.751] [info] [sirius_plan_comparison_join.cpp:842] [sirius_plan_comparison_join] Wired hash join with 1 dynamic-filter probe target(s) (1 scan-bound, 0 join-edge; evidence=filtered; build est 7999998 rows).
+[2026-11-29 11:17:36.751] [info] [sirius_context.cpp:2311] Transparent execution: Sirius physical plan generated successfully
+[2026-11-29 11:17:36.751] [info] [sirius_context.cpp:2349] Transparent execution: physical plan replaced with GPU operator
+[2026-11-29 11:17:36.751] [info] [physical_sirius_execution.cpp:260] Transparent GPU execution: executing query
+[2026-11-29 11:17:36.751] [info] [sirius_context.cpp:794] [window] begin instance=0x765765596db0 connection=1 window=14 query=24 outcome=-
+[2026-11-29 11:17:36.751] [info] [sirius_context.cpp:292] [host_pool] HOST:0 QueryBegin instance=0x765765596db0 connection=1 window=14 query=24 allocated=119754719232 bytes peak=119765204992 bytes free_blocks=420
+[2026-11-29 11:17:36.751] [info] [sirius_context.cpp:307] [gpu_pool] GPU:0 QueryBegin instance=0x765765596db0 connection=1 window=14 query=24 allocated=0 bytes peak=52447108695 bytes reserved=0 bytes
+[2026-11-29 11:17:36.751] [info] [sirius_context.cpp:307] [gpu_pool] GPU:1 QueryBegin instance=0x765765596db0 connection=1 window=14 query=24 allocated=0 bytes peak=52447108695 bytes reserved=0 bytes
+[2026-11-29 11:17:36.751] [info] [sirius_context.cpp:307] [gpu_pool] GPU:2 QueryBegin instance=0x765765596db0 connection=1 window=14 query=24 allocated=0 bytes peak=52447108695 bytes reserved=0 bytes
+[2026-11-29 11:17:36.751] [info] [sirius_context.cpp:307] [gpu_pool] GPU:3 QueryBegin instance=0x765765596db0 connection=1 window=14 query=24 allocated=0 bytes peak=52447108695 bytes reserved=0 bytes
+[2026-11-29 11:17:36.751] [info] [sirius_context.cpp:605] QueryBegin: transparent_execution
+[2026-11-29 11:17:36.751] [info] [physical_sirius_execution.cpp:355] Transparent execution: reusing finalize-validated Sirius plan
+[2026-11-29 11:17:36.751] [info] [sirius_engine.cpp:394] [gpu_alloc] query allocated 4 GPU(s): [0, 1, 2, 3]
+[2026-11-29 11:17:36.751] [info] [sirius_engine.cpp:446] Query Plan:
+=== Pipeline Overview ===
+Pipeline #0: GPU_SCAN (id=0) -> FILTER (id=1)
+  Output: -> PARTITION [port: default, barrier: FULL]
+Pipeline #1: PARTITION (id=2)
+  Input: <- Pipeline #0 [on: PARTITION (id=2), port: default, barrier: FULL]
+  Dependencies: Pipeline #0
+  Output: -> CONCAT [port: default, barrier: PARTIAL]
+Pipeline #2: CONCAT (id=3)
+  Input: <- Pipeline #1 [on: CONCAT (id=3), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #1
+  Output: -> HASH_JOIN [port: build, barrier: PARTIAL]
+Pipeline #3: GPU_SCAN (id=4) -> DYNAMIC_FILTER (id=5) -> FILTER (id=6)
+  Output: -> PARTITION [port: default, barrier: PARTIAL]
+Pipeline #4: PARTITION (id=7)
+  Input: <- Pipeline #3 [on: PARTITION (id=7), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #3
+  Output: -> CONCAT [port: default, barrier: PARTIAL]
+Pipeline #5: CONCAT (id=8)
+  Input: <- Pipeline #4 [on: CONCAT (id=8), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #4
+  Output: -> HASH_JOIN [port: default, barrier: PARTIAL]
+Pipeline #6: HASH_JOIN (id=9) -> FILTER (id=10) -> PROJECTION (id=11) -> UNGROUPED_AGGREGATE (id=12)
+  Input: <- Pipeline #2 [on: HASH_JOIN (id=9), port: build, barrier: PARTIAL]
+  Input: <- Pipeline #5 [on: HASH_JOIN (id=9), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #2, Pipeline #5
+  Output: -> MERGE_AGGREGATE [port: default, barrier: FULL]
+Pipeline #7: MERGE_AGGREGATE (id=13)
+  Input: <- Pipeline #6 [on: MERGE_AGGREGATE (id=13), port: default, barrier: FULL]
+  Dependencies: Pipeline #6
+  Output: -> RESULT_COLLECTOR [port: default, barrier: FULL]
+Pipeline #8: RESULT_COLLECTOR (id=14)
+  Input: <- Pipeline #7 [on: RESULT_COLLECTOR (id=14), port: default, barrier: FULL]
+  Dependencies: Pipeline #7
+
+=== Query Plan DAG ===
+┌─────────────────────────────┐                               
+│ Pipeline #8                 │                               
+│ RESULT_COLLECTOR (id=14)    │                               
+│ Input(#7): FULL             │                               
+└──────────────┬──────────────┘                               
+               │                                              
+┌─────────────────────────────┐                               
+│ Pipeline #7                 │                               
+│ MERGE_AGGREGATE (id=13)     │                               
+│ Input(#6): FULL             │                               
+└──────────────┬──────────────┘                               
+               │                                              
+┌─────────────────────────────┐                               
+│ Pipeline #6                 │                               
+│ UNGROUPED_AGGREGATE (id=12) │                               
+│ PROJECTION (id=11)          │                               
+│ FILTER (id=10)              │                               
+│ HASH_JOIN (id=9)            │                               
+│   type: INNER               │                               
+│ Input(#2): PARTIAL          │                               
+│ Input(#5): PARTIAL          │                               
+└──────────────┬──────────────┘                               
+               ┌──────────────────────────────┐               
+               │                              │               
+┌─────────────────────────────┐┌─────────────────────────────┐
+│ Pipeline #2                 ││ Pipeline #5                 │
+│ CONCAT (id=3)               ││ CONCAT (id=8)               │
+│ Input(#1): PARTIAL          ││ Input(#4): PARTIAL          │
+└──────────────┬──────────────┘└──────────────┬──────────────┘
+               │                              │               
+┌─────────────────────────────┐┌─────────────────────────────┐
+│ Pipeline #1                 ││ Pipeline #4                 │
+│ PARTITION (id=2)            ││ PARTITION (id=7)            │
+│ Input(#0): FULL             ││ Input(#3): PARTIAL          │
+└──────────────┬──────────────┘└──────────────┬──────────────┘
+               │                              │               
+┌─────────────────────────────┐┌─────────────────────────────┐
+│ Pipeline #0                 ││ Pipeline #3                 │
+│ FILTER (id=1)               ││ FILTER (id=6)               │
+│ GPU_SCAN (id=0)             ││ DYNAMIC_FILTER (id=5)       │
+│                             ││ GPU_SCAN (id=4)             │
+└─────────────────────────────┘└─────────────────────────────┘
+
+[2026-11-29 11:17:36.751] [info] [sirius_engine.cpp:263] query 14 telemetry_query=01a22706576f71ee8571dd8361899f2d
+[2026-11-29 11:17:36.751] [info] [sirius_scan_manager.cpp:1648] [sirius_scan_manager] cache summary: fs_cache: global[reads=29016 hits=0 h2d=0 miss=78800 evictions=0] last_cycle[reads=0 hits=0 h2d=0 miss=0 evictions=0]
+[2026-11-29 11:17:36.751] [info] [sirius_scan_manager.cpp:4511] [sirius_scan_manager] assigned pinned entry 'part' to operator '0'
+[2026-11-29 11:17:36.752] [info] [sirius_scan_manager.cpp:4511] [sirius_scan_manager] assigned pinned entry 'lineitem' to operator '4'
+[2026-11-29 11:17:36.752] [info] [sirius_scan_manager.cpp:947] [late-mat] operator 0: not deferring — the pinned entry is not device-resident
+[2026-11-29 11:17:36.752] [info] [sirius_scan_manager.cpp:947] [late-mat] operator 4: not deferring — the pinned entry is not device-resident
+[2026-11-29 11:17:36.783] [info] [dynamic_filter_publisher.cpp:1083] [dynamic_filter_publication_session] construction started: 1 key(s), 2 batch(es) on 4 GPU(s).
+[2026-11-29 11:17:36.784] [info] [dynamic_filter_publisher.cpp:735] [dynamic_filter_publication_session] constructed filters published (Bloom arrays: none): 1 filter(s) pushed to 1 target(s), 1.1 ms after the final contribution.
+[2026-11-29 11:17:37.601] [warning] [sirius_physical_hash_join.cpp:1327] In sirius_physical_hash_join:get_next_task_input_data_for_build_probe: no schedulable partition (build/probe already drained) in operator 9
+[2026-11-29 11:17:37.601] [warning] [sirius_physical_hash_join.cpp:1327] In sirius_physical_hash_join:get_next_task_input_data_for_build_probe: no schedulable partition (build/probe already drained) in operator 9
+[2026-11-29 11:17:37.601] [warning] [sirius_physical_hash_join.cpp:1327] In sirius_physical_hash_join:get_next_task_input_data_for_build_probe: no schedulable partition (build/probe already drained) in operator 9
+[2026-11-29 11:17:37.609] [info] [readahead_scan_manager.cpp:159] [readahead] issued=0[prefetched=0 wait_for_prefetch=0] skipped=0[memory_pressure=0 fell_behind=0 nothing_to_issue=0] candidates=0[dropped_expired=0 dropped_fell_behind=0] operators_drained=2 pacing[memory_retries=0 idle_polls=2 gate_timeouts=0] executor_reads=0[borrowed=0]
+[2026-11-29 11:17:37.609] [info] [sirius_context.cpp:659] QueryEnd
+[2026-11-29 11:17:37.609] [info] [readahead_scan_manager.cpp:159] [readahead] issued=0[prefetched=0 wait_for_prefetch=0] skipped=0[memory_pressure=0 fell_behind=0 nothing_to_issue=0] candidates=0[dropped_expired=0 dropped_fell_behind=0] operators_drained=2 pacing[memory_retries=0 idle_polls=2 gate_timeouts=0] executor_reads=0[borrowed=0]
+[2026-11-29 11:17:37.609] [info] [sirius_context.cpp:292] [host_pool] HOST:0 QueryEnd instance=0x765765596db0 connection=1 window=14 query=24 allocated=119754719232 bytes peak=119765204992 bytes free_blocks=420
+[2026-11-29 11:17:37.609] [info] [sirius_context.cpp:307] [gpu_pool] GPU:0 QueryEnd instance=0x765765596db0 connection=1 window=14 query=24 allocated=0 bytes peak=52447108695 bytes reserved=0 bytes
+[2026-11-29 11:17:37.609] [info] [sirius_context.cpp:307] [gpu_pool] GPU:1 QueryEnd instance=0x765765596db0 connection=1 window=14 query=24 allocated=0 bytes peak=52447108695 bytes reserved=0 bytes
+[2026-11-29 11:17:37.609] [info] [sirius_context.cpp:307] [gpu_pool] GPU:2 QueryEnd instance=0x765765596db0 connection=1 window=14 query=24 allocated=0 bytes peak=52447108695 bytes reserved=0 bytes
+[2026-11-29 11:17:37.609] [info] [sirius_context.cpp:307] [gpu_pool] GPU:3 QueryEnd instance=0x765765596db0 connection=1 window=14 query=24 allocated=0 bytes peak=52447108695 bytes reserved=0 bytes
+[2026-11-29 11:17:37.609] [info] [sirius_context.cpp:794] [window] end instance=0x765765596db0 connection=1 window=14 query=24 outcome=ok
+[2026-11-29 11:17:37.609] [info] [physical_sirius_execution.cpp:613] Transparent GPU execution: query completed
+[2026-11-29 11:17:37.610] [info] [sirius_context.cpp:369] QueryBegin: instance=0x765765596db0 connection=1 query=25 SQL: SET gpu_execution = true;
+[2026-11-29 11:17:37.611] [info] [sirius_context.cpp:369] QueryBegin: instance=0x765765596db0 connection=1 query=26 SQL: select sum(l.l_extendedprice* (1 - l.l_discount)) as revenue from lineitem l, part p where ( p.p_partkey = l.l_partkey and p.p_brand = 'Brand#41' and p.p_container in ('SM CASE', 'SM BOX', 'SM PACK', 'SM PKG') and l.l_quantity >= 2 and l.l_quantity <= 2 + 10 and p.p_size between 1 and 5 and l.l_shipmode in ('AIR', 'AIR REG') and l.l_shipinstruct = 'DELIVER IN PERSON' ) or ( p.p_partkey = l.l_partkey and p.p_brand = 'Brand#13' and p.p_container in ('MED BAG', 'MED BOX', 'MED PKG', 'MED PACK') and l.l_quantity >= 14 and l.l_quantity <= 14 + 10 and p.p_size between 1 and 10 and l.l_shipmode in ('AIR', 'AIR REG') and l.l_shipinstruct = 'DELIVER IN PERSON' ) or ( p.p_partkey = l.l_partkey and p.p_brand = 'Brand#55' and p.p_container in ('LG CASE', 'LG BOX', 'LG PACK', 'LG PKG') and l.l_quantity >= 23 and l.l_quantity <= 23 + 10 and p.p_size between 1 and 15 and l.l_shipmode in ('AIR', 'AIR REG') and l.l_shipinstruct = 'DELIVER IN PERSON' )
+[2026-11-29 11:17:37.619] [info] [sirius_plan_comparison_join.cpp:842] [sirius_plan_comparison_join] Wired hash join with 1 dynamic-filter probe target(s) (1 scan-bound, 0 join-edge; evidence=filtered; build est 7999998 rows).
+[2026-11-29 11:17:37.620] [info] [sirius_context.cpp:2311] Transparent execution: Sirius physical plan generated successfully
+[2026-11-29 11:17:37.620] [info] [sirius_context.cpp:2349] Transparent execution: physical plan replaced with GPU operator
+[2026-11-29 11:17:37.620] [info] [physical_sirius_execution.cpp:260] Transparent GPU execution: executing query
+[2026-11-29 11:17:37.620] [info] [sirius_context.cpp:794] [window] begin instance=0x765765596db0 connection=1 window=16 query=26 outcome=-
+[2026-11-29 11:17:37.620] [info] [sirius_context.cpp:292] [host_pool] HOST:0 QueryBegin instance=0x765765596db0 connection=1 window=16 query=26 allocated=119754719232 bytes peak=119765204992 bytes free_blocks=420
+[2026-11-29 11:17:37.620] [info] [sirius_context.cpp:307] [gpu_pool] GPU:0 QueryBegin instance=0x765765596db0 connection=1 window=16 query=26 allocated=0 bytes peak=52447108695 bytes reserved=0 bytes
+[2026-11-29 11:17:37.620] [info] [sirius_context.cpp:307] [gpu_pool] GPU:1 QueryBegin instance=0x765765596db0 connection=1 window=16 query=26 allocated=0 bytes peak=52447108695 bytes reserved=0 bytes
+[2026-11-29 11:17:37.620] [info] [sirius_context.cpp:307] [gpu_pool] GPU:2 QueryBegin instance=0x765765596db0 connection=1 window=16 query=26 allocated=0 bytes peak=52447108695 bytes reserved=0 bytes
+[2026-11-29 11:17:37.620] [info] [sirius_context.cpp:307] [gpu_pool] GPU:3 QueryBegin instance=0x765765596db0 connection=1 window=16 query=26 allocated=0 bytes peak=52447108695 bytes reserved=0 bytes
+[2026-11-29 11:17:37.620] [info] [sirius_context.cpp:605] QueryBegin: transparent_execution
+[2026-11-29 11:17:37.620] [info] [physical_sirius_execution.cpp:355] Transparent execution: reusing finalize-validated Sirius plan
+[2026-11-29 11:17:37.620] [info] [sirius_engine.cpp:394] [gpu_alloc] query allocated 4 GPU(s): [0, 1, 2, 3]
+[2026-11-29 11:17:37.620] [info] [sirius_engine.cpp:446] Query Plan:
+=== Pipeline Overview ===
+Pipeline #0: GPU_SCAN (id=0) -> FILTER (id=1)
+  Output: -> PARTITION [port: default, barrier: FULL]
+Pipeline #1: PARTITION (id=2)
+  Input: <- Pipeline #0 [on: PARTITION (id=2), port: default, barrier: FULL]
+  Dependencies: Pipeline #0
+  Output: -> CONCAT [port: default, barrier: PARTIAL]
+Pipeline #2: CONCAT (id=3)
+  Input: <- Pipeline #1 [on: CONCAT (id=3), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #1
+  Output: -> HASH_JOIN [port: build, barrier: PARTIAL]
+Pipeline #3: GPU_SCAN (id=4) -> DYNAMIC_FILTER (id=5) -> FILTER (id=6)
+  Output: -> PARTITION [port: default, barrier: PARTIAL]
+Pipeline #4: PARTITION (id=7)
+  Input: <- Pipeline #3 [on: PARTITION (id=7), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #3
+  Output: -> CONCAT [port: default, barrier: PARTIAL]
+Pipeline #5: CONCAT (id=8)
+  Input: <- Pipeline #4 [on: CONCAT (id=8), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #4
+  Output: -> HASH_JOIN [port: default, barrier: PARTIAL]
+Pipeline #6: HASH_JOIN (id=9) -> FILTER (id=10) -> PROJECTION (id=11) -> UNGROUPED_AGGREGATE (id=12)
+  Input: <- Pipeline #2 [on: HASH_JOIN (id=9), port: build, barrier: PARTIAL]
+  Input: <- Pipeline #5 [on: HASH_JOIN (id=9), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #2, Pipeline #5
+  Output: -> MERGE_AGGREGATE [port: default, barrier: FULL]
+Pipeline #7: MERGE_AGGREGATE (id=13)
+  Input: <- Pipeline #6 [on: MERGE_AGGREGATE (id=13), port: default, barrier: FULL]
+  Dependencies: Pipeline #6
+  Output: -> RESULT_COLLECTOR [port: default, barrier: FULL]
+Pipeline #8: RESULT_COLLECTOR (id=14)
+  Input: <- Pipeline #7 [on: RESULT_COLLECTOR (id=14), port: default, barrier: FULL]
+  Dependencies: Pipeline #7
+
+=== Query Plan DAG ===
+┌─────────────────────────────┐                               
+│ Pipeline #8                 │                               
+│ RESULT_COLLECTOR (id=14)    │                               
+│ Input(#7): FULL             │                               
+└──────────────┬──────────────┘                               
+               │                                              
+┌─────────────────────────────┐                               
+│ Pipeline #7                 │                               
+│ MERGE_AGGREGATE (id=13)     │                               
+│ Input(#6): FULL             │                               
+└──────────────┬──────────────┘                               
+               │                                              
+┌─────────────────────────────┐                               
+│ Pipeline #6                 │                               
+│ UNGROUPED_AGGREGATE (id=12) │                               
+│ PROJECTION (id=11)          │                               
+│ FILTER (id=10)              │                               
+│ HASH_JOIN (id=9)            │                               
+│   type: INNER               │                               
+│ Input(#2): PARTIAL          │                               
+│ Input(#5): PARTIAL          │                               
+└──────────────┬──────────────┘                               
+               ┌──────────────────────────────┐               
+               │                              │               
+┌─────────────────────────────┐┌─────────────────────────────┐
+│ Pipeline #2                 ││ Pipeline #5                 │
+│ CONCAT (id=3)               ││ CONCAT (id=8)               │
+│ Input(#1): PARTIAL          ││ Input(#4): PARTIAL          │
+└──────────────┬──────────────┘└──────────────┬──────────────┘
+               │                              │               
+┌─────────────────────────────┐┌─────────────────────────────┐
+│ Pipeline #1                 ││ Pipeline #4                 │
+│ PARTITION (id=2)            ││ PARTITION (id=7)            │
+│ Input(#0): FULL             ││ Input(#3): PARTIAL          │
+└──────────────┬──────────────┘└──────────────┬──────────────┘
+               │                              │               
+┌─────────────────────────────┐┌─────────────────────────────┐
+│ Pipeline #0                 ││ Pipeline #3                 │
+│ FILTER (id=1)               ││ FILTER (id=6)               │
+│ GPU_SCAN (id=0)             ││ DYNAMIC_FILTER (id=5)       │
+│                             ││ GPU_SCAN (id=4)             │
+└─────────────────────────────┘└─────────────────────────────┘
+
+[2026-11-29 11:17:37.620] [info] [sirius_engine.cpp:263] query 16 telemetry_query=01a227065ad4772589ba95326e57a21a
+[2026-11-29 11:17:37.620] [info] [sirius_scan_manager.cpp:1648] [sirius_scan_manager] cache summary: fs_cache: global[reads=29016 hits=0 h2d=0 miss=78800 evictions=0] last_cycle[reads=0 hits=0 h2d=0 miss=0 evictions=0]
+[2026-11-29 11:17:37.620] [info] [sirius_scan_manager.cpp:4511] [sirius_scan_manager] assigned pinned entry 'part' to operator '0'
+[2026-11-29 11:17:37.620] [info] [sirius_scan_manager.cpp:4511] [sirius_scan_manager] assigned pinned entry 'lineitem' to operator '4'
+[2026-11-29 11:17:37.621] [info] [sirius_scan_manager.cpp:947] [late-mat] operator 0: not deferring — the pinned entry is not device-resident
+[2026-11-29 11:17:37.621] [info] [sirius_scan_manager.cpp:947] [late-mat] operator 4: not deferring — the pinned entry is not device-resident
+[2026-11-29 11:17:37.655] [info] [dynamic_filter_publisher.cpp:1083] [dynamic_filter_publication_session] construction started: 1 key(s), 2 batch(es) on 4 GPU(s).
+[2026-11-29 11:17:37.656] [info] [dynamic_filter_publisher.cpp:735] [dynamic_filter_publication_session] constructed filters published (Bloom arrays: none): 1 filter(s) pushed to 1 target(s), 1.0 ms after the final contribution.
+[2026-11-29 11:17:38.474] [warning] [sirius_physical_hash_join.cpp:1327] In sirius_physical_hash_join:get_next_task_input_data_for_build_probe: no schedulable partition (build/probe already drained) in operator 9
+[2026-11-29 11:17:38.474] [warning] [sirius_physical_hash_join.cpp:1327] In sirius_physical_hash_join:get_next_task_input_data_for_build_probe: no schedulable partition (build/probe already drained) in operator 9
+[2026-11-29 11:17:38.474] [warning] [sirius_physical_hash_join.cpp:1327] In sirius_physical_hash_join:get_next_task_input_data_for_build_probe: no schedulable partition (build/probe already drained) in operator 9
+[2026-11-29 11:17:38.479] [info] [readahead_scan_manager.cpp:159] [readahead] issued=0[prefetched=0 wait_for_prefetch=0] skipped=0[memory_pressure=0 fell_behind=0 nothing_to_issue=0] candidates=0[dropped_expired=0 dropped_fell_behind=0] operators_drained=2 pacing[memory_retries=0 idle_polls=2 gate_timeouts=0] executor_reads=0[borrowed=0]
+[2026-11-29 11:17:38.479] [info] [sirius_context.cpp:659] QueryEnd
+[2026-11-29 11:17:38.479] [info] [readahead_scan_manager.cpp:159] [readahead] issued=0[prefetched=0 wait_for_prefetch=0] skipped=0[memory_pressure=0 fell_behind=0 nothing_to_issue=0] candidates=0[dropped_expired=0 dropped_fell_behind=0] operators_drained=2 pacing[memory_retries=0 idle_polls=2 gate_timeouts=0] executor_reads=0[borrowed=0]
+[2026-11-29 11:17:38.479] [info] [sirius_context.cpp:292] [host_pool] HOST:0 QueryEnd instance=0x765765596db0 connection=1 window=16 query=26 allocated=119754719232 bytes peak=119765204992 bytes free_blocks=420
+[2026-11-29 11:17:38.479] [info] [sirius_context.cpp:307] [gpu_pool] GPU:0 QueryEnd instance=0x765765596db0 connection=1 window=16 query=26 allocated=0 bytes peak=52447108695 bytes reserved=0 bytes
+[2026-11-29 11:17:38.479] [info] [sirius_context.cpp:307] [gpu_pool] GPU:1 QueryEnd instance=0x765765596db0 connection=1 window=16 query=26 allocated=0 bytes peak=52447108695 bytes reserved=0 bytes
+[2026-11-29 11:17:38.479] [info] [sirius_context.cpp:307] [gpu_pool] GPU:2 QueryEnd instance=0x765765596db0 connection=1 window=16 query=26 allocated=0 bytes peak=52447108695 bytes reserved=0 bytes
+[2026-11-29 11:17:38.479] [info] [sirius_context.cpp:307] [gpu_pool] GPU:3 QueryEnd instance=0x765765596db0 connection=1 window=16 query=26 allocated=0 bytes peak=52447108695 bytes reserved=0 bytes
+[2026-11-29 11:17:38.479] [info] [sirius_context.cpp:794] [window] end instance=0x765765596db0 connection=1 window=16 query=26 outcome=ok
+[2026-11-29 11:17:38.479] [info] [physical_sirius_execution.cpp:613] Transparent GPU execution: query completed
+[2026-11-29 11:17:38.480] [info] [sirius_context.cpp:369] QueryBegin: instance=0x765765596db0 connection=1 query=27 SQL: SET gpu_execution = true;
+[2026-11-29 11:17:38.481] [info] [sirius_context.cpp:369] QueryBegin: instance=0x765765596db0 connection=1 query=28 SQL: select sum(l.l_extendedprice* (1 - l.l_discount)) as revenue from lineitem l, part p where ( p.p_partkey = l.l_partkey and p.p_brand = 'Brand#41' and p.p_container in ('SM CASE', 'SM BOX', 'SM PACK', 'SM PKG') and l.l_quantity >= 2 and l.l_quantity <= 2 + 10 and p.p_size between 1 and 5 and l.l_shipmode in ('AIR', 'AIR REG') and l.l_shipinstruct = 'DELIVER IN PERSON' ) or ( p.p_partkey = l.l_partkey and p.p_brand = 'Brand#13' and p.p_container in ('MED BAG', 'MED BOX', 'MED PKG', 'MED PACK') and l.l_quantity >= 14 and l.l_quantity <= 14 + 10 and p.p_size between 1 and 10 and l.l_shipmode in ('AIR', 'AIR REG') and l.l_shipinstruct = 'DELIVER IN PERSON' ) or ( p.p_partkey = l.l_partkey and p.p_brand = 'Brand#55' and p.p_container in ('LG CASE', 'LG BOX', 'LG PACK', 'LG PKG') and l.l_quantity >= 23 and l.l_quantity <= 23 + 10 and p.p_size between 1 and 15 and l.l_shipmode in ('AIR', 'AIR REG') and l.l_shipinstruct = 'DELIVER IN PERSON' )
+[2026-11-29 11:17:38.489] [info] [sirius_plan_comparison_join.cpp:842] [sirius_plan_comparison_join] Wired hash join with 1 dynamic-filter probe target(s) (1 scan-bound, 0 join-edge; evidence=filtered; build est 7999998 rows).
+[2026-11-29 11:17:38.490] [info] [sirius_context.cpp:2311] Transparent execution: Sirius physical plan generated successfully
+[2026-11-29 11:17:38.490] [info] [sirius_context.cpp:2349] Transparent execution: physical plan replaced with GPU operator
+[2026-11-29 11:17:38.490] [info] [physical_sirius_execution.cpp:260] Transparent GPU execution: executing query
+[2026-11-29 11:17:38.490] [info] [sirius_context.cpp:794] [window] begin instance=0x765765596db0 connection=1 window=18 query=28 outcome=-
+[2026-11-29 11:17:38.490] [info] [sirius_context.cpp:292] [host_pool] HOST:0 QueryBegin instance=0x765765596db0 connection=1 window=18 query=28 allocated=119754719232 bytes peak=119765204992 bytes free_blocks=420
+[2026-11-29 11:17:38.490] [info] [sirius_context.cpp:307] [gpu_pool] GPU:0 QueryBegin instance=0x765765596db0 connection=1 window=18 query=28 allocated=0 bytes peak=52447108695 bytes reserved=0 bytes
+[2026-11-29 11:17:38.490] [info] [sirius_context.cpp:307] [gpu_pool] GPU:1 QueryBegin instance=0x765765596db0 connection=1 window=18 query=28 allocated=0 bytes peak=52447108695 bytes reserved=0 bytes
+[2026-11-29 11:17:38.490] [info] [sirius_context.cpp:307] [gpu_pool] GPU:2 QueryBegin instance=0x765765596db0 connection=1 window=18 query=28 allocated=0 bytes peak=52447108695 bytes reserved=0 bytes
+[2026-11-29 11:17:38.490] [info] [sirius_context.cpp:307] [gpu_pool] GPU:3 QueryBegin instance=0x765765596db0 connection=1 window=18 query=28 allocated=0 bytes peak=52447108695 bytes reserved=0 bytes
+[2026-11-29 11:17:38.490] [info] [sirius_context.cpp:605] QueryBegin: transparent_execution
+[2026-11-29 11:17:38.490] [info] [physical_sirius_execution.cpp:355] Transparent execution: reusing finalize-validated Sirius plan
+[2026-11-29 11:17:38.490] [info] [sirius_engine.cpp:394] [gpu_alloc] query allocated 4 GPU(s): [0, 1, 2, 3]
+[2026-11-29 11:17:38.490] [info] [sirius_engine.cpp:446] Query Plan:
+=== Pipeline Overview ===
+Pipeline #0: GPU_SCAN (id=0) -> FILTER (id=1)
+  Output: -> PARTITION [port: default, barrier: FULL]
+Pipeline #1: PARTITION (id=2)
+  Input: <- Pipeline #0 [on: PARTITION (id=2), port: default, barrier: FULL]
+  Dependencies: Pipeline #0
+  Output: -> CONCAT [port: default, barrier: PARTIAL]
+Pipeline #2: CONCAT (id=3)
+  Input: <- Pipeline #1 [on: CONCAT (id=3), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #1
+  Output: -> HASH_JOIN [port: build, barrier: PARTIAL]
+Pipeline #3: GPU_SCAN (id=4) -> DYNAMIC_FILTER (id=5) -> FILTER (id=6)
+  Output: -> PARTITION [port: default, barrier: PARTIAL]
+Pipeline #4: PARTITION (id=7)
+  Input: <- Pipeline #3 [on: PARTITION (id=7), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #3
+  Output: -> CONCAT [port: default, barrier: PARTIAL]
+Pipeline #5: CONCAT (id=8)
+  Input: <- Pipeline #4 [on: CONCAT (id=8), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #4
+  Output: -> HASH_JOIN [port: default, barrier: PARTIAL]
+Pipeline #6: HASH_JOIN (id=9) -> FILTER (id=10) -> PROJECTION (id=11) -> UNGROUPED_AGGREGATE (id=12)
+  Input: <- Pipeline #2 [on: HASH_JOIN (id=9), port: build, barrier: PARTIAL]
+  Input: <- Pipeline #5 [on: HASH_JOIN (id=9), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #2, Pipeline #5
+  Output: -> MERGE_AGGREGATE [port: default, barrier: FULL]
+Pipeline #7: MERGE_AGGREGATE (id=13)
+  Input: <- Pipeline #6 [on: MERGE_AGGREGATE (id=13), port: default, barrier: FULL]
+  Dependencies: Pipeline #6
+  Output: -> RESULT_COLLECTOR [port: default, barrier: FULL]
+Pipeline #8: RESULT_COLLECTOR (id=14)
+  Input: <- Pipeline #7 [on: RESULT_COLLECTOR (id=14), port: default, barrier: FULL]
+  Dependencies: Pipeline #7
+
+=== Query Plan DAG ===
+┌─────────────────────────────┐                               
+│ Pipeline #8                 │                               
+│ RESULT_COLLECTOR (id=14)    │                               
+│ Input(#7): FULL             │                               
+└──────────────┬──────────────┘                               
+               │                                              
+┌─────────────────────────────┐                               
+│ Pipeline #7                 │                               
+│ MERGE_AGGREGATE (id=13)     │                               
+│ Input(#6): FULL             │                               
+└──────────────┬──────────────┘                               
+               │                                              
+┌─────────────────────────────┐                               
+│ Pipeline #6                 │                               
+│ UNGROUPED_AGGREGATE (id=12) │                               
+│ PROJECTION (id=11)          │                               
+│ FILTER (id=10)              │                               
+│ HASH_JOIN (id=9)            │                               
+│   type: INNER               │                               
+│ Input(#2): PARTIAL          │                               
+│ Input(#5): PARTIAL          │                               
+└──────────────┬──────────────┘                               
+               ┌──────────────────────────────┐               
+               │                              │               
+┌─────────────────────────────┐┌─────────────────────────────┐
+│ Pipeline #2                 ││ Pipeline #5                 │
+│ CONCAT (id=3)               ││ CONCAT (id=8)               │
+│ Input(#1): PARTIAL          ││ Input(#4): PARTIAL          │
+└──────────────┬──────────────┘└──────────────┬──────────────┘
+               │                              │               
+┌─────────────────────────────┐┌─────────────────────────────┐
+│ Pipeline #1                 ││ Pipeline #4                 │
+│ PARTITION (id=2)            ││ PARTITION (id=7)            │
+│ Input(#0): FULL             ││ Input(#3): PARTIAL          │
+└──────────────┬──────────────┘└──────────────┬──────────────┘
+               │                              │               
+┌─────────────────────────────┐┌─────────────────────────────┐
+│ Pipeline #0                 ││ Pipeline #3                 │
+│ FILTER (id=1)               ││ FILTER (id=6)               │
+│ GPU_SCAN (id=0)             ││ DYNAMIC_FILTER (id=5)       │
+│                             ││ GPU_SCAN (id=4)             │
+└─────────────────────────────┘└─────────────────────────────┘
+
+[2026-11-29 11:17:38.490] [info] [sirius_engine.cpp:263] query 18 telemetry_query=01a227065e3a72fea92f8c8902a64794
+[2026-11-29 11:17:38.490] [info] [sirius_scan_manager.cpp:1648] [sirius_scan_manager] cache summary: fs_cache: global[reads=29016 hits=0 h2d=0 miss=78800 evictions=0] last_cycle[reads=0 hits=0 h2d=0 miss=0 evictions=0]
+[2026-11-29 11:17:38.490] [info] [sirius_scan_manager.cpp:4511] [sirius_scan_manager] assigned pinned entry 'part' to operator '0'
+[2026-11-29 11:17:38.491] [info] [sirius_scan_manager.cpp:4511] [sirius_scan_manager] assigned pinned entry 'lineitem' to operator '4'
+[2026-11-29 11:17:38.491] [info] [sirius_scan_manager.cpp:947] [late-mat] operator 0: not deferring — the pinned entry is not device-resident
+[2026-11-29 11:17:38.491] [info] [sirius_scan_manager.cpp:947] [late-mat] operator 4: not deferring — the pinned entry is not device-resident
+[2026-11-29 11:17:38.522] [info] [dynamic_filter_publisher.cpp:1083] [dynamic_filter_publication_session] construction started: 1 key(s), 2 batch(es) on 4 GPU(s).
+[2026-11-29 11:17:38.523] [info] [dynamic_filter_publisher.cpp:735] [dynamic_filter_publication_session] constructed filters published (Bloom arrays: none): 1 filter(s) pushed to 1 target(s), 1.1 ms after the final contribution.
+[2026-11-29 11:17:39.340] [warning] [sirius_physical_hash_join.cpp:1327] In sirius_physical_hash_join:get_next_task_input_data_for_build_probe: no schedulable partition (build/probe already drained) in operator 9
+[2026-11-29 11:17:39.340] [warning] [sirius_physical_hash_join.cpp:1327] In sirius_physical_hash_join:get_next_task_input_data_for_build_probe: no schedulable partition (build/probe already drained) in operator 9
+[2026-11-29 11:17:39.340] [warning] [sirius_physical_hash_join.cpp:1327] In sirius_physical_hash_join:get_next_task_input_data_for_build_probe: no schedulable partition (build/probe already drained) in operator 9
+[2026-11-29 11:17:39.345] [info] [readahead_scan_manager.cpp:159] [readahead] issued=0[prefetched=0 wait_for_prefetch=0] skipped=0[memory_pressure=0 fell_behind=0 nothing_to_issue=0] candidates=0[dropped_expired=0 dropped_fell_behind=0] operators_drained=2 pacing[memory_retries=0 idle_polls=2 gate_timeouts=0] executor_reads=0[borrowed=0]
+[2026-11-29 11:17:39.345] [info] [sirius_context.cpp:659] QueryEnd
+[2026-11-29 11:17:39.345] [info] [readahead_scan_manager.cpp:159] [readahead] issued=0[prefetched=0 wait_for_prefetch=0] skipped=0[memory_pressure=0 fell_behind=0 nothing_to_issue=0] candidates=0[dropped_expired=0 dropped_fell_behind=0] operators_drained=2 pacing[memory_retries=0 idle_polls=2 gate_timeouts=0] executor_reads=0[borrowed=0]
+[2026-11-29 11:17:39.345] [info] [sirius_context.cpp:292] [host_pool] HOST:0 QueryEnd instance=0x765765596db0 connection=1 window=18 query=28 allocated=119754719232 bytes peak=119765204992 bytes free_blocks=420
+[2026-11-29 11:17:39.345] [info] [sirius_context.cpp:307] [gpu_pool] GPU:0 QueryEnd instance=0x765765596db0 connection=1 window=18 query=28 allocated=0 bytes peak=52447108695 bytes reserved=0 bytes
+[2026-11-29 11:17:39.345] [info] [sirius_context.cpp:307] [gpu_pool] GPU:1 QueryEnd instance=0x765765596db0 connection=1 window=18 query=28 allocated=0 bytes peak=52447108695 bytes reserved=0 bytes
+[2026-11-29 11:17:39.345] [info] [sirius_context.cpp:307] [gpu_pool] GPU:2 QueryEnd instance=0x765765596db0 connection=1 window=18 query=28 allocated=0 bytes peak=52447108695 bytes reserved=0 bytes
+[2026-11-29 11:17:39.345] [info] [sirius_context.cpp:307] [gpu_pool] GPU:3 QueryEnd instance=0x765765596db0 connection=1 window=18 query=28 allocated=0 bytes peak=52447108695 bytes reserved=0 bytes
+[2026-11-29 11:17:39.345] [info] [sirius_context.cpp:794] [window] end instance=0x765765596db0 connection=1 window=18 query=28 outcome=ok
+[2026-11-29 11:17:39.345] [info] [physical_sirius_execution.cpp:613] Transparent GPU execution: query completed
+[2026-11-29 11:17:39.346] [info] [sirius_context.cpp:369] QueryBegin: instance=0x765765596db0 connection=1 query=29 SQL: SET gpu_execution = true;
+[2026-11-29 11:17:39.347] [info] [sirius_context.cpp:369] QueryBegin: instance=0x765765596db0 connection=1 query=30 SQL: select sum(l.l_extendedprice* (1 - l.l_discount)) as revenue from lineitem l, part p where ( p.p_partkey = l.l_partkey and p.p_brand = 'Brand#41' and p.p_container in ('SM CASE', 'SM BOX', 'SM PACK', 'SM PKG') and l.l_quantity >= 2 and l.l_quantity <= 2 + 10 and p.p_size between 1 and 5 and l.l_shipmode in ('AIR', 'AIR REG') and l.l_shipinstruct = 'DELIVER IN PERSON' ) or ( p.p_partkey = l.l_partkey and p.p_brand = 'Brand#13' and p.p_container in ('MED BAG', 'MED BOX', 'MED PKG', 'MED PACK') and l.l_quantity >= 14 and l.l_quantity <= 14 + 10 and p.p_size between 1 and 10 and l.l_shipmode in ('AIR', 'AIR REG') and l.l_shipinstruct = 'DELIVER IN PERSON' ) or ( p.p_partkey = l.l_partkey and p.p_brand = 'Brand#55' and p.p_container in ('LG CASE', 'LG BOX', 'LG PACK', 'LG PKG') and l.l_quantity >= 23 and l.l_quantity <= 23 + 10 and p.p_size between 1 and 15 and l.l_shipmode in ('AIR', 'AIR REG') and l.l_shipinstruct = 'DELIVER IN PERSON' )
+[2026-11-29 11:17:39.355] [info] [sirius_plan_comparison_join.cpp:842] [sirius_plan_comparison_join] Wired hash join with 1 dynamic-filter probe target(s) (1 scan-bound, 0 join-edge; evidence=filtered; build est 7999998 rows).
+[2026-11-29 11:17:39.356] [info] [sirius_context.cpp:2311] Transparent execution: Sirius physical plan generated successfully
+[2026-11-29 11:17:39.356] [info] [sirius_context.cpp:2349] Transparent execution: physical plan replaced with GPU operator
+[2026-11-29 11:17:39.356] [info] [physical_sirius_execution.cpp:260] Transparent GPU execution: executing query
+[2026-11-29 11:17:39.356] [info] [sirius_context.cpp:794] [window] begin instance=0x765765596db0 connection=1 window=20 query=30 outcome=-
+[2026-11-29 11:17:39.356] [info] [sirius_context.cpp:292] [host_pool] HOST:0 QueryBegin instance=0x765765596db0 connection=1 window=20 query=30 allocated=119754719232 bytes peak=119765204992 bytes free_blocks=420
+[2026-11-29 11:17:39.356] [info] [sirius_context.cpp:307] [gpu_pool] GPU:0 QueryBegin instance=0x765765596db0 connection=1 window=20 query=30 allocated=0 bytes peak=52447108695 bytes reserved=0 bytes
+[2026-11-29 11:17:39.356] [info] [sirius_context.cpp:307] [gpu_pool] GPU:1 QueryBegin instance=0x765765596db0 connection=1 window=20 query=30 allocated=0 bytes peak=52447108695 bytes reserved=0 bytes
+[2026-11-29 11:17:39.356] [info] [sirius_context.cpp:307] [gpu_pool] GPU:2 QueryBegin instance=0x765765596db0 connection=1 window=20 query=30 allocated=0 bytes peak=52447108695 bytes reserved=0 bytes
+[2026-11-29 11:17:39.356] [info] [sirius_context.cpp:307] [gpu_pool] GPU:3 QueryBegin instance=0x765765596db0 connection=1 window=20 query=30 allocated=0 bytes peak=52447108695 bytes reserved=0 bytes
+[2026-11-29 11:17:39.356] [info] [sirius_context.cpp:605] QueryBegin: transparent_execution
+[2026-11-29 11:17:39.356] [info] [physical_sirius_execution.cpp:355] Transparent execution: reusing finalize-validated Sirius plan
+[2026-11-29 11:17:39.356] [info] [sirius_engine.cpp:394] [gpu_alloc] query allocated 4 GPU(s): [0, 1, 2, 3]
+[2026-11-29 11:17:39.356] [info] [sirius_engine.cpp:446] Query Plan:
+=== Pipeline Overview ===
+Pipeline #0: GPU_SCAN (id=0) -> FILTER (id=1)
+  Output: -> PARTITION [port: default, barrier: FULL]
+Pipeline #1: PARTITION (id=2)
+  Input: <- Pipeline #0 [on: PARTITION (id=2), port: default, barrier: FULL]
+  Dependencies: Pipeline #0
+  Output: -> CONCAT [port: default, barrier: PARTIAL]
+Pipeline #2: CONCAT (id=3)
+  Input: <- Pipeline #1 [on: CONCAT (id=3), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #1
+  Output: -> HASH_JOIN [port: build, barrier: PARTIAL]
+Pipeline #3: GPU_SCAN (id=4) -> DYNAMIC_FILTER (id=5) -> FILTER (id=6)
+  Output: -> PARTITION [port: default, barrier: PARTIAL]
+Pipeline #4: PARTITION (id=7)
+  Input: <- Pipeline #3 [on: PARTITION (id=7), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #3
+  Output: -> CONCAT [port: default, barrier: PARTIAL]
+Pipeline #5: CONCAT (id=8)
+  Input: <- Pipeline #4 [on: CONCAT (id=8), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #4
+  Output: -> HASH_JOIN [port: default, barrier: PARTIAL]
+Pipeline #6: HASH_JOIN (id=9) -> FILTER (id=10) -> PROJECTION (id=11) -> UNGROUPED_AGGREGATE (id=12)
+  Input: <- Pipeline #2 [on: HASH_JOIN (id=9), port: build, barrier: PARTIAL]
+  Input: <- Pipeline #5 [on: HASH_JOIN (id=9), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #2, Pipeline #5
+  Output: -> MERGE_AGGREGATE [port: default, barrier: FULL]
+Pipeline #7: MERGE_AGGREGATE (id=13)
+  Input: <- Pipeline #6 [on: MERGE_AGGREGATE (id=13), port: default, barrier: FULL]
+  Dependencies: Pipeline #6
+  Output: -> RESULT_COLLECTOR [port: default, barrier: FULL]
+Pipeline #8: RESULT_COLLECTOR (id=14)
+  Input: <- Pipeline #7 [on: RESULT_COLLECTOR (id=14), port: default, barrier: FULL]
+  Dependencies: Pipeline #7
+
+=== Query Plan DAG ===
+┌─────────────────────────────┐                               
+│ Pipeline #8                 │                               
+│ RESULT_COLLECTOR (id=14)    │                               
+│ Input(#7): FULL             │                               
+└──────────────┬──────────────┘                               
+               │                                              
+┌─────────────────────────────┐                               
+│ Pipeline #7                 │                               
+│ MERGE_AGGREGATE (id=13)     │                               
+│ Input(#6): FULL             │                               
+└──────────────┬──────────────┘                               
+               │                                              
+┌─────────────────────────────┐                               
+│ Pipeline #6                 │                               
+│ UNGROUPED_AGGREGATE (id=12) │                               
+│ PROJECTION (id=11)          │                               
+│ FILTER (id=10)              │                               
+│ HASH_JOIN (id=9)            │                               
+│   type: INNER               │                               
+│ Input(#2): PARTIAL          │                               
+│ Input(#5): PARTIAL          │                               
+└──────────────┬──────────────┘                               
+               ┌──────────────────────────────┐               
+               │                              │               
+┌─────────────────────────────┐┌─────────────────────────────┐
+│ Pipeline #2                 ││ Pipeline #5                 │
+│ CONCAT (id=3)               ││ CONCAT (id=8)               │
+│ Input(#1): PARTIAL          ││ Input(#4): PARTIAL          │
+└──────────────┬──────────────┘└──────────────┬──────────────┘
+               │                              │               
+┌─────────────────────────────┐┌─────────────────────────────┐
+│ Pipeline #1                 ││ Pipeline #4                 │
+│ PARTITION (id=2)            ││ PARTITION (id=7)            │
+│ Input(#0): FULL             ││ Input(#3): PARTIAL          │
+└──────────────┬──────────────┘└──────────────┬──────────────┘
+               │                              │               
+┌─────────────────────────────┐┌─────────────────────────────┐
+│ Pipeline #0                 ││ Pipeline #3                 │
+│ FILTER (id=1)               ││ FILTER (id=6)               │
+│ GPU_SCAN (id=0)             ││ DYNAMIC_FILTER (id=5)       │
+│                             ││ GPU_SCAN (id=4)             │
+└─────────────────────────────┘└─────────────────────────────┘
+
+[2026-11-29 11:17:39.356] [info] [sirius_engine.cpp:263] query 20 telemetry_query=01a22706619c76baa520b5022afe5e13
+[2026-11-29 11:17:39.356] [info] [sirius_scan_manager.cpp:1648] [sirius_scan_manager] cache summary: fs_cache: global[reads=29016 hits=0 h2d=0 miss=78800 evictions=0] last_cycle[reads=0 hits=0 h2d=0 miss=0 evictions=0]
+[2026-11-29 11:17:39.356] [info] [sirius_scan_manager.cpp:4511] [sirius_scan_manager] assigned pinned entry 'part' to operator '0'
+[2026-11-29 11:17:39.356] [info] [sirius_scan_manager.cpp:4511] [sirius_scan_manager] assigned pinned entry 'lineitem' to operator '4'
+[2026-11-29 11:17:39.356] [info] [sirius_scan_manager.cpp:947] [late-mat] operator 0: not deferring — the pinned entry is not device-resident
+[2026-11-29 11:17:39.356] [info] [sirius_scan_manager.cpp:947] [late-mat] operator 4: not deferring — the pinned entry is not device-resident
+[2026-11-29 11:17:39.390] [info] [dynamic_filter_publisher.cpp:1083] [dynamic_filter_publication_session] construction started: 1 key(s), 2 batch(es) on 4 GPU(s).
+[2026-11-29 11:17:39.391] [info] [dynamic_filter_publisher.cpp:735] [dynamic_filter_publication_session] constructed filters published (Bloom arrays: none): 1 filter(s) pushed to 1 target(s), 1.0 ms after the final contribution.
+[2026-11-29 11:17:40.209] [warning] [sirius_physical_hash_join.cpp:1327] In sirius_physical_hash_join:get_next_task_input_data_for_build_probe: no schedulable partition (build/probe already drained) in operator 9
+[2026-11-29 11:17:40.210] [warning] [sirius_physical_hash_join.cpp:1327] In sirius_physical_hash_join:get_next_task_input_data_for_build_probe: no schedulable partition (build/probe already drained) in operator 9
+[2026-11-29 11:17:40.210] [warning] [sirius_physical_hash_join.cpp:1327] In sirius_physical_hash_join:get_next_task_input_data_for_build_probe: no schedulable partition (build/probe already drained) in operator 9
+[2026-11-29 11:17:40.215] [info] [readahead_scan_manager.cpp:159] [readahead] issued=0[prefetched=0 wait_for_prefetch=0] skipped=0[memory_pressure=0 fell_behind=0 nothing_to_issue=0] candidates=0[dropped_expired=0 dropped_fell_behind=0] operators_drained=2 pacing[memory_retries=0 idle_polls=2 gate_timeouts=0] executor_reads=0[borrowed=0]
+[2026-11-29 11:17:40.215] [info] [sirius_context.cpp:659] QueryEnd
+[2026-11-29 11:17:40.215] [info] [readahead_scan_manager.cpp:159] [readahead] issued=0[prefetched=0 wait_for_prefetch=0] skipped=0[memory_pressure=0 fell_behind=0 nothing_to_issue=0] candidates=0[dropped_expired=0 dropped_fell_behind=0] operators_drained=2 pacing[memory_retries=0 idle_polls=2 gate_timeouts=0] executor_reads=0[borrowed=0]
+[2026-11-29 11:17:40.215] [info] [sirius_context.cpp:292] [host_pool] HOST:0 QueryEnd instance=0x765765596db0 connection=1 window=20 query=30 allocated=119754719232 bytes peak=119765204992 bytes free_blocks=420
+[2026-11-29 11:17:40.215] [info] [sirius_context.cpp:307] [gpu_pool] GPU:0 QueryEnd instance=0x765765596db0 connection=1 window=20 query=30 allocated=0 bytes peak=52447108695 bytes reserved=0 bytes
+[2026-11-29 11:17:40.215] [info] [sirius_context.cpp:307] [gpu_pool] GPU:1 QueryEnd instance=0x765765596db0 connection=1 window=20 query=30 allocated=0 bytes peak=52447108695 bytes reserved=0 bytes
+[2026-11-29 11:17:40.215] [info] [sirius_context.cpp:307] [gpu_pool] GPU:2 QueryEnd instance=0x765765596db0 connection=1 window=20 query=30 allocated=0 bytes peak=52447108695 bytes reserved=0 bytes
+[2026-11-29 11:17:40.215] [info] [sirius_context.cpp:307] [gpu_pool] GPU:3 QueryEnd instance=0x765765596db0 connection=1 window=20 query=30 allocated=0 bytes peak=52447108695 bytes reserved=0 bytes
+[2026-11-29 11:17:40.215] [info] [sirius_context.cpp:794] [window] end instance=0x765765596db0 connection=1 window=20 query=30 outcome=ok
+[2026-11-29 11:17:40.215] [info] [physical_sirius_execution.cpp:613] Transparent GPU execution: query completed
+[2026-11-29 11:17:40.216] [info] [sirius_context.cpp:369] QueryBegin: instance=0x765765596db0 connection=1 query=31 SQL: CALL unpin_table('lineitem')
+[2026-11-29 11:17:40.217] [info] [sirius_context.cpp:369] QueryBegin: instance=0x765765596db0 connection=1 query=32 SQL: CALL unpin_table('part')
+[2026-11-29 11:17:40.217] [info] [sirius_context.cpp:2611] Connection closed.
+[2026-11-29 11:17:40.226] [info] [task_scheduler.cpp:324] Task queue interrupted, exiting management event loop.
+[2026-11-29 11:17:40.226] [info] [gpu_pipeline_executor.cpp:143] GPU Pipeline Executor: task queue interrupted, stopping publisher loop
+[2026-11-29 11:17:40.227] [info] [gpu_pipeline_executor.cpp:143] GPU Pipeline Executor: task queue interrupted, stopping publisher loop
+[2026-11-29 11:17:40.228] [info] [gpu_pipeline_executor.cpp:143] GPU Pipeline Executor: task queue interrupted, stopping publisher loop
+[2026-11-29 11:17:40.228] [info] [gpu_pipeline_executor.cpp:143] GPU Pipeline Executor: task queue interrupted, stopping publisher loop
+[2026-11-29 11:17:40.232] [info] [sirius_scan_manager.cpp:1526] [sirius_scan_manager] cache summary: fs_cache: global[reads=29016 hits=0 h2d=0 miss=78800 evictions=0] last_cycle[reads=0 hits=0 h2d=0 miss=0 evictions=0]
