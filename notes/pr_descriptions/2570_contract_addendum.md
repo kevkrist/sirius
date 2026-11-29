@@ -1,6 +1,6 @@
 # Addendum for the #2570 PR description: two contract commits that S6 needs
 
-<!-- Draft. These two commits sit at the top of the #2570 branch (`prod/s6-contract-2570` 2c311135 on `prod/stack3-2570-on-xfer` 6a613171). They are the only part of the dynamic-filter module that Early Probe Activation (S6, issue #1825) depends on and does not own, so they travel with #2570 instead of with S6. Paste the section below into the #2570 description. -->
+<!-- Draft. These two commits sit at the top of the #2570 branch (`prod/s6-contract-2570` c5ce3262 on `prod/stack4-2570-on-xfer` 3aec80e0). They are the only part of the dynamic-filter module that Early Probe Activation (S6, issue #1825) depends on and does not own, so they travel with #2570 instead of with S6. Paste the section below into the #2570 description. -->
 
 ## Terminal state for scheduling (2 commits, for S6 / #1825)
 

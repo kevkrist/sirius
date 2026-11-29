@@ -736,6 +736,10 @@ Judgement calls to confirm: (1) names `bloom_transfer` / member `bloom` / publis
 
 Not run: full `make test`, identity, timing, full `pixi run make` (extension target). The PR drafts `pr_descriptions/{2569,2570}.md` now name `constructed_filters::bloom`; they still cite the stack3 heads and gate numbers, to be replaced once the gates below ran.
 
-### Gates
+### Gates (caller; 2026-11-29 night)
+- Per commit: 25 x build rc=0, own tests where the diff changed (`logs/s4walk.txt`); heads: unit 757 cases / 215983 assertions + fault 27 (2569 head e46b1b69), 781 / 221241 + fault 26 (2570 head 3aec80e0) (`logs/s4heads.txt`).
+- Full `pixi run make test` at `prod/stack4-2569-on-xfer` e46b1b69 (wt-review-xfer): rc=0, all 14 steps exit 0 (`runs/xfer_r3/logs/maketest_2569.log`). At the contract head c5ce3262 and the S6 head 16d7c50c: rc=0 (IMPL_S6_PR.md section 11).
+- pre-commit: clean at the 2569 and 2570 heads from `prod/xfer-main` (subagent, `logs/s4heads.txt` precommit=0) and over the whole range `prod/xfer-main..prod/s6` (caller, rc=0, no failed hook).
+- Commits: 35 commits `prod/xfer-main..prod/s6`, one author = committer identity (pr2570's), no trailer.
 
-(for the caller to fill)
+- 22:15 ALL PART B GATES IN. State: wt-xfer at 4eef9fc6 (built, full), wt-review-xfer detached at e46b1b69 (built), wt-stack3 at e46b1b69, wt-s6 at 16d7c50c (built, timed binary), wt-s6-split detached at c5ce3262 (built). Nothing running. No push, no PR.

@@ -966,4 +966,38 @@ Not run by this rebase: full `make test`, identity, timing, sanitizers.
 
 ### 11.4 Gates
 
-(for the caller to fill)
+
+### 11.x Gates on the round-4 heads (caller; 2026-11-29 night)
+- Heads: `prod/s6-contract-2570` **c5ce3262** (2 commits on `prod/stack4-2570-on-xfer` 3aec80e0), `prod/s6` **16d7c50c** (10 commits on 3aec80e0). Round-3 heads kept as `prod/s6-contract-2570-round3` 2c311135, `prod/s6-round3` cb764adc.
+- Per commit: 10 x build rc=0, diffs identical to round 3 (build only), round-3 spec at the head 149 cases pass (`runs/s6r4/logs/walk.txt`).
+- Full `pixi run make test`: contract head c5ce3262 (wt-s6-split) rc=0; S6 head 16d7c50c (wt-s6) rc=0; all 14 steps exit 0 in both (`runs/s6r4/logs/maketest_{contract,s6head}.log`, `maketest.txt`).
+- pre-commit: clean at the contract head and at the S6 head from the 2570 head (subagent) and over `prod/xfer-main..prod/s6` (caller).
+- Identity: 22 / 22 queries, one result md5 per query over the 4 processes (2 x main f1595eb3, 2 x S6 head, default settings); 88 processes rc=0.
+- Timing main f1595eb3 vs S6 head 16d7c50c, default settings, unmodified `/home/ubuntu/sirius/specific_config.yaml` (md5 30cb0741), fresh process per query, 9 iterations (1 warm + 8 hot, first hot dropped), order main, all, all, main in one lock hold per query, n = 14 per arm, medians ms (`python3 runs/s6r4/bin/table.py main all s1`, `runs/s6r4/logs/table_main_all.md`): **15317 -> 14363 ms, -954 ms (-6.23 %)** (round 3: 15309 -> 14380, -929). No query worse.
+- Not measured again: the same-binary all_joins vs off table (-539 ms, section 10.3 f) and the pressure runs; the S6 commits' diffs are byte-identical to round 3.
+
+| q | n main/all | main | all | delta | % | process medians main / all | spread main / all | result | gate |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | 14/14 | 466.7 | 465.8 | -1.0 | -0.2 | 467 466 / 467 464 | 13 / 16 | same | ok |
+| 2 | 14/14 | 157.4 | 130.0 | -27.5 | -17.5 | 157 157 / 130 130 | 2 / 2 | same | ok |
+| 3 | 14/14 | 595.5 | 576.2 | -19.3 | -3.2 | 595 596 / 576 576 | 60 / 19 | same | ok |
+| 4 | 14/14 | 322.4 | 307.5 | -14.9 | -4.6 | 322 322 / 307 308 | 4 / 6 | same | ok |
+| 5 | 14/14 | 682.0 | 629.1 | -53.0 | -7.8 | 682 683 / 629 628 | 35 / 31 | same | ok |
+| 6 | 14/14 | 377.3 | 377.6 | +0.3 | +0.1 | 377 377 / 377 378 | 2 / 2 | same | ok |
+| 7 | 14/14 | 742.5 | 683.1 | -59.3 | -8.0 | 742 745 / 683 683 | 13 / 10 | same | ok |
+| 8 | 14/14 | 894.3 | 848.7 | -45.6 | -5.1 | 897 893 / 849 848 | 17 / 24 | same | ok |
+| 9 | 14/14 | 1428.3 | 1313.2 | -115.0 | -8.1 | 1433 1416 / 1309 1317 | 83 / 69 | same | ok |
+| 10 | 14/14 | 906.2 | 873.4 | -32.8 | -3.6 | 908 902 / 873 874 | 25 / 21 | same | ok |
+| 11 | 14/14 | 175.5 | 175.3 | -0.2 | -0.1 | 176 174 / 176 173 | 53 / 14 | same | ok |
+| 12 | 14/14 | 703.9 | 681.6 | -22.3 | -3.2 | 705 703 / 682 682 | 13 / 3 | same | ok |
+| 13 | 14/14 | 1270.7 | 1270.6 | -0.2 | -0.0 | 1269 1272 / 1267 1271 | 38 / 186 | same | ok |
+| 14 | 14/14 | 695.3 | 647.0 | -48.4 | -7.0 | 695 695 / 643 654 | 30 / 51 | same | ok |
+| 15 | 14/14 | 531.6 | 531.1 | -0.4 | -0.1 | 531 532 / 531 531 | 4 / 4 | same | ok |
+| 16 | 14/14 | 304.7 | 283.5 | -21.1 | -6.9 | 305 305 / 282 284 | 18 / 6 | same | ok |
+| 17 | 14/14 | 496.7 | 496.5 | -0.2 | -0.0 | 497 497 / 497 497 | 21 / 20 | same | ok |
+| 18 | 14/14 | 1102.0 | 1018.9 | -83.0 | -7.5 | 1104 1102 / 1020 1009 | 26 / 35 | same | ok |
+| 19 | 14/14 | 867.0 | 867.5 | +0.4 | +0.0 | 867 867 / 867 868 | 14 / 14 | same | ok |
+| 20 | 14/14 | 767.3 | 768.5 | +1.3 | +0.2 | 768 767 / 768 769 | 59 / 54 | same | ok |
+| 21 | 14/14 | 1419.6 | 1052.2 | -367.5 | -25.9 | 1425 1418 / 1051 1054 | 46 / 27 | same | ok |
+| 22 | 14/14 | 410.2 | 365.9 | -44.3 | -10.8 | 410 410 / 366 366 | 33 / 4 | same | ok |
+| sum | | 15317 | 14363 | -954 | -6.23 | | | | none worse |

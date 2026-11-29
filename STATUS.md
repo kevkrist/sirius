@@ -35,3 +35,8 @@ One line each in DECISION.md section 3.
 5. Measure combined with the every-join eager shape; repeat with production branches.
 6. Shadow rule: sanitizer + per-commit builds; apply when the user says so.
 7. Validate TPC-H against DuckDB CPU once.
+
+## 2026-11-29 late: CLEAN PAUSE POINT
+Heads: xfer bfce460b -> 0e9150b9 -> 4eef9fc6; stack4-2569 e46b1b69; stack4-2570 3aec80e0; s6-contract-2570 c5ce3262; s6 16d7c50c.
+All gates pass at every head. Headline main 15,317 -> 14,363 ms (-954, -6.2%). Nothing running.
+Next needs owner: push 2569/2570 upstream, open transfer + S6 PRs. PR texts: notes/xfer_pr_descriptions/, notes/pr_descriptions/.
