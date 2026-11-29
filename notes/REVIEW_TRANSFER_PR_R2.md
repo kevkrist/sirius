@@ -32,3 +32,8 @@
 - sanitizer build clang-asan [sirius_unittest sirius_cuda_fault_test] rc=0 16:33:02 head=3373c3e9 log=/opt/dlami/nvme/dfperf/runs/xfer_r2rev/logs/build_clang-asan.log
 - run tsan sirius_unittest '[review_r2],[host_or]' rc=0 16:34:08 log=/opt/dlami/nvme/dfperf/runs/xfer_r2rev/logs/tsan_r2_hostor.log sanitizer-reports=0 | All tests passed (4116 assertions in 15 test cases)  
 - run asan sirius_unittest '[review_r2],[host_or],[unite]' rc=0 16:37:00 log=/opt/dlami/nvme/dfperf/runs/xfer_r2rev/logs/asan_A.log sanitizer-reports=0 | All tests passed (34591 assertions in 22 test cases)  
+- stack3-2569 9ce6a052 build (build-2569) rc=0 16:43:31
+- run tsan sirius_unittest '[unite]' rc=0 16:45:31 log=/opt/dlami/nvme/dfperf/runs/xfer_r2rev/logs/tsan_unite.log sanitizer-reports=1 | All tests passed (30475 assertions in 7 test cases)  
+- MUT sep: unit rc=42 () fault rc=42 () failing files: test/cpp/integration/test_gpu_execution_dynamic_filter_multi_partition.cpp x2; test/cpp/operator/dynamic_filter_accumulation_test_utils.hpp x2; test/cpp/operator/test_dynamic_filter_accumulation.cpp x4; test/cpp/operator/test_dynamic_filter_accumulation_fault.cpp x13; test/cpp/operator/test_dynamic_filter_union_transfer.cpp x7; test/cpp/pipeline/test_in_task_publication.cpp x3; 
+- run asan sirius_unittest '[union_transfer],[multi_partition],[in_task_publication]' rc=0 16:48:30 log=/opt/dlami/nvme/dfperf/runs/xfer_r2rev/logs/asan_B.log sanitizer-reports=0 | All tests passed (48565 assertions in 92 test cases)  
+- stack3-2569 unit rc=0 All tests passed (215804 assertions in 753 test cases)
