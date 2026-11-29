@@ -425,7 +425,7 @@ def main():
         fmt = git('log', '-1', '--format=%an%x00%ae%x00%aI%x00%cn%x00%ce%x00%cI', c).stdout.decode().strip().split('\0')
         cenv = dict(os.environ, GIT_AUTHOR_NAME=fmt[0], GIT_AUTHOR_EMAIL=fmt[1], GIT_AUTHOR_DATE=fmt[2],
                     GIT_COMMITTER_NAME=fmt[3], GIT_COMMITTER_EMAIL=fmt[4], GIT_COMMITTER_DATE=fmt[5])
-        message = git('log', '-1', '--format=%B', c).stdout
+        message = git('cat-file', 'commit', c).stdout.split(b'\n\n', 1)[1]  # byte-identical (`%B` appends a newline)
         parent = git('commit-tree', tree, '-p', parent, data=message, env=cenv).stdout.decode().strip()
         subject = message.decode().split('\n')[0]
         log.append(f'{n:2d} {c[:8]} -> {parent[:8]} tree {tree[:8]} | {subject} | ' + ('; '.join(notes) if notes else '-'))
