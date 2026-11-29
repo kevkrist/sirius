@@ -28,15 +28,22 @@ Reference totals (ms per pass): DF off 16,627 · base 15,225 · old stack tip �
 2. Transfer PR size (3.4k lines): split into 3 stacked PRs (grouping + host OR / plan + `unite` / switch + docs). _Recommended: split._
 3. Transfer PR finish-function cleanup (drop test-only params; one executor type; two flags instead of route enum). _Recommended: all three._
 4. S6 default: activate early for all joins (−546) or filter joins only (−267) until memory accounting across joins is settled. Currently: all joins.
-5. Hybrid one-shot (below): keep, flag, or drop.
+5. Hybrid one-shot: measured (see Results). _Recommended: drop, PARTITION-site only._
 
 Proposals: `dfperf/notes:notes/xfer_rebase/proposals_F2_F3_F4.md`, `notes/IMPL_S6_PR.md` ("Awaiting human decision", when written).
 
 ## In progress
 
 - **S6 review fixes**: rebase onto `prod/stack2-2570-on-xfer`, memory-estimate fix, reviewer's race tests adopted, sanitizers, full gates.
-- **Hybrid one-shot measurement**: is one-shot construction at CONCAT for whole-arriving builds + PARTITION-site for multi-partition builds faster than PARTITION-only, with transfer + eager both present? 8 arms × 17 queries in one binary. `proto/hybrid-full` 905b9ade → `notes/HYBRID_FULL.md`. Earlier partial answer: −160 for one-shot without eager/transfer; tie with eager.
 - **S6 memory check is not sound yet** (reviewer side-check, `notes/REVIEW_S6_PR_agentB.md`): same query + same memory gives different demand estimates run to run (~2x) so the verdict flips; one build charged 0 bytes; log line can't prove the rule. No wrong result, no hang, no slowdown beyond noise under pressure (TEST configs). Root cause open → next fix round after the current one.
+
+## Results: hybrid one-shot (closed measurement)
+
+One binary (`proto/hybrid-full` 905b9ade), 8 arms × 17 DF queries, 10 hot runs per arm. `notes/HYBRID_FULL.md`.
+- Without eager scans: tie (hybrid −32 ms, inside noise).
+- With eager scans: hybrid **slower** by +105 ms (+56 with fast replication); q3 +34, q5 +25 outside noise. Reason: one-shot filter is ready later (whole build must reach CONCAT), so the eager scan starts later.
+- Best arm: PARTITION-site only + transfer + eager (−811 vs old tip on these 17 queries).
+- Not independently re-run; agrees with the two earlier verified partial measurements.
 
 ## Not done
 
@@ -90,4 +97,5 @@ Raw run tables: `dfperf/notes:runs/`.
 ## Log
 
 - 2026-11-29: S6 memory side-check back: estimate unstable, needs another round. Leak/race side-check clean.
+- 2026-11-29: hybrid one-shot measured: tie without eager, slower with eager → recommend PARTITION-site only.
 - 2026-11-29: index created. Transfer PR review fixes done; stack rebuilt (`stack2`); S6 reviewed, fixes running; hybrid measurement running.
