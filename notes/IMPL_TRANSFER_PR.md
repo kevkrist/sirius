@@ -667,3 +667,4 @@ Round-2 heads kept as `prod/xfer-{1,2,3}-round2` (b76694e0 / 50d92338 / e7c52e04
 - `pre-commit run --from-ref origin/main --to-ref 4eef9fc6`: clean.
 - Identity: 22 / 22 TPC-H SF1000 queries identical to main (`runs/xfer_rr/id3_*`).
 - Timing main f1595eb3 vs 4eef9fc6, ABBA, 9 iterations (1 warm + 8 hot, first hot dropped), n = 14 per arm, medians ms (`python3 runs/xfer_rr/bin/table.py main xfer t3`): q6 377.5 / 377.5 (-0.0), q7 742.1 / 704.4 (-37.6), q10 903.6 / 880.4 (-23.2), q21 1429.2 / 1246.6 (**-182.6**). Unchanged from round 2 (-181.2 / review -178.7).
+- 20:58 make test at prod/stack4-2569-on-xfer e46b1b69 (wt-review-xfer): rc=0, all 14 steps exit 0 (runs/xfer_r3/logs/maketest_2569.log).
