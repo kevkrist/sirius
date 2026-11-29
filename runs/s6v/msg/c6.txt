@@ -1,0 +1,27 @@
+feat(hash-join): activate the probe side early, off by default
+
+Wire Early Probe Activation into the engine (issue #1825). A BUILD_PROBE hash
+join that would wait for its build asks its latch once per request; when the
+latch opens, the hint names the probe producer for that one request, so the
+probe-side scans run while the build CONCAT still moves and concatenates the
+partitions. Every other hint is unchanged, and a deposited build closes the
+latch for good, so the ordinary activation always remains. Hash probing
+still waits for each partition's built table.
+
+- sirius_physical_hash_join::get_next_task_hint claims in wait_for_build and
+  closes on every other action and on finalize. bind_early_probe arms an
+  eligible join: build-first with a build CONCAT, neither MARK nor
+  right-family, and allowed by the mode.
+- wire_early_probe_activation runs once per query, between creating the
+  planner::query and starting it. It arms the joins and registers the Closure
+  Wakes that have a waiting join asked again: on its own build PARTITION, and
+  on the construction site of every other join that publishes into the
+  Channel of one of its Started Consumers. No session or channel notifies
+  anything, and nothing is posted under a lock.
+- memory_admission_spaces reads each GPU's capacity and spill-stop threshold
+  from Sirius's configuration of the space; cuCascade exposes neither. If a
+  GPU of the query has no memory space or no configuration it returns none,
+  with a warning, and no join of that query is activated early.
+- operator_params::early_probe carries the internal mode. It has no YAML key;
+  the test-only setting sirius_test_early_probe_activation changes it. This
+  commit leaves it off, so nothing is armed yet.
