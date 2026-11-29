@@ -29,13 +29,14 @@ Reference totals (ms per pass): DF off 16,627 · base 15,225 · old stack tip �
 1. Transfer PR: memory manager owns the helper threads (started only when GPUs can't all reach each other); split into 3 stacked PRs; full finish-function cleanup. → in progress, `prod/xfer-1-islands-hostor`, `prod/xfer-2-unite`, `prod/xfer-3-switch`; dependent stack → `prod/stack3-*`.
 2. Hybrid one-shot: **dropped**. PARTITION-site only, no flag.
 3. S6 default: early activation for **all joins**.
+4. S6 small leftovers (restored key column not in the engine cost model; sub-KiB rounding shortfall; one narrow doc sentence): **leave all three**. S6 is closed at `prod/s6` cb764adc.
 
 Full decision log: `dfperf/notes:notes/OPPORTUNITIES.md` (top).
 
 ## In progress
 
 - **Transfer PR restructure review** → `notes/REVIEW_TRANSFER_PR_R2.md`.
-- **S6 memory check is not sound yet** (reviewer side-check, `notes/REVIEW_S6_PR_agentB.md`): same query + same memory gives different demand estimates run to run (~2x) so the verdict flips; one build charged 0 bytes; log line can't prove the rule. No wrong result, no hang, no slowdown beyond noise under pressure (TEST configs). Root cause open → next fix round after the current one.
+- **Queued for the next stack rebuild** (after the transfer review fixes): formatting fix in `src/planner/sirius_plan_comparison_join.cpp` inside `2570`; full unit run on the `2569` head alone and on the contract head.
 
 ## Results: hybrid one-shot (closed measurement)
 
@@ -96,6 +97,8 @@ Raw run tables: `dfperf/notes:runs/`.
 
 ## Log
 
+- 2026-11-29: PR text drafts for `2569` and `2570` written (`notes/pr_descriptions/2569.md`, `2570.md`); each has a draft-notes block listing unverified claims.
+- 2026-11-29: S6 round 3 done, all gates green (main 15,309 ms → full stack 14,380 ms, −6.1%). Owner: leave the three S6 leftovers. Transfer restructure review still running; PR text drafts for `2569`/`2570` started.
 - 2026-11-29: S6 memory side-check back: estimate unstable, needs another round. Leak/race side-check clean.
 - 2026-11-29: hybrid one-shot measured: tie without eager, slower with eager → recommend PARTITION-site only.
 - 2026-11-29: S6 review round 1 resolved (61ba7deb): −524 ms, all gates green; round 2 (memory estimate) started.

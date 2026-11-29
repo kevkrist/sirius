@@ -1,4 +1,5 @@
 # >>> USER DECISIONS (2026-11-18, override anything below that conflicts) <<<
+- 2026-11-29 user: "leave all three S6 items, continue": restored-key-column gap, sub-KiB rounding shortfall, narrow doc sentence all stay as is; S6 closed at prod/s6 cb764adc.
 - 2026-11-29 user: "I agree with all your recommendations": (a) transfer PR: manager owns helper threads (F2), split into 3-PR stack (F3), full finish-function cleanup incl. test-only params (F4 all three); (b) hybrid one-shot DROPPED, PARTITION-site only, no flag; (c) S6 default stays all joins.
 - The real goal of constructing DFs at PARTITION: schedule the probe-side scans EAGERLY, as soon as the filter is ready
   (before build CONCAT). Preferred shape: finish inside PARTITION, then schedule the probe side when PARTITION is finished.
