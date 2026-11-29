@@ -482,3 +482,4 @@ Judgement calls to confirm: wording of the adapted construction log line (`(Bloo
       `finish(root, stream, mr)` only; `publication{filters, crossed_host, degraded}`; `union_report` loses `peer_copies`. Builder-level tests assert union + crossed_host + degraded + no leftover bytes;
       workspace numbers are asserted only by the direct `unite` tests (the builder no longer exposes them).
 - 05:15 src edits done in wt-xfer working tree (library builds); tests being adapted by a subagent; history split script: notes/xfer_rebase/round2/split_xfer.py (+ messages/).
+- 05:40 tests adapted (subagent; unit 37 cases new tags pass, fault 27 pass). Final tree snapshot tmp/xfer-r2-final 482dbf1b; split dry run -> tmp/xfer-r2-{1-islands-hostor,2-unite,3-switch} (821731b1), per-commit build+tests running (runs/xfer_r2/bin/percommit.sh, logs/percommit.txt). Next: pre-commit, promote to prod/xfer-*, stack3 (notes/xfer_rebase/STACK3_BRIEF.md), gates.

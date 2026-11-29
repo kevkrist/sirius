@@ -1,0 +1,31 @@
+feat(hash-join): find a probe side's Started Consumers and latch one early activation
+
+Add the mechanism of Early Probe Activation, still without a caller:
+
+- started_consumers walks from a join's probe producer through every
+  operator's input ports and lists the Channels of the scans and filter
+  operators that naming the probe producer would start. At a build-first hash
+  join it follows only the build side: that join's probe side, and the rest
+  of its pipeline, start later by the join's own activation. Every other
+  operator is followed through all its ports, which can list a Consumer that
+  starts later but never omits one. The hash join records the build
+  PARTITION and CONCAT that bind_partition_inputs bound to it, and which side
+  starts first, for this walk; a join that was never bound is followed
+  through all its ports.
+- sirius_physical_partition keeps a routing record: the inputs its tasks
+  claimed, the inputs whose whole output is deposited, and the decoded bytes
+  deposited into each destination, added before the batches become visible
+  downstream. The record does not change with what later happens to a routed
+  batch.
+- early_probe_activation is the one-time latch a hash join will own. claim
+  evaluates the conditions from lock-free state (pipeline finished, session
+  and Channel terminal) and from the build PARTITION's routing record. The
+  build layout is complete when the PARTITION's pipeline has finished and
+  every input it claimed is routed, so a pipeline that finished because its
+  query failed is not taken for an empty build. When the other conditions
+  hold, Memory Admission is read once, from the routed bytes and each GPU's
+  usage; it reads no batch and no repository, so the demand of a join is the
+  same whenever it is asked. A refusal is final. close ends the armed state
+  for good.
+- One INFO line and one counter per join that leaves the armed state. The
+  line reports the Memory Admission reading on the GPU that decided it.
