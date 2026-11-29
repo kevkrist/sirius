@@ -490,3 +490,86 @@ Judgement calls to confirm: wording of the adapted construction log line (`(Bloo
 - 07:47 identity id2: 22/22 result-identical main vs prod/xfer-main 821731b1. Running: make test wt-xfer (runs/xfer_r2/logs/maketest.txt).
 - 08:10 make test on 821731b1: shards step failed on ONE test of mine (test_host_or_ownership: /proc listed a helper an earlier test had just joined); test fixed (settled baseline), history re-split: prod/xfer-1-islands-hostor b76694e0, prod/xfer-2-unite 50d92338, prod/xfer-3-switch = prod/xfer-main e7c52e04 (only that test file differs from 821731b1; src identical, so timing s1 / identity id2 stay valid). To redo: per-commit walk, make test, stack3 re-parent.
 - 08:22 make test wt-xfer e7c52e04 rc=0: 8 shards (6409 cases; 1 failed as expected, pre-existing), context 5, cuda_fault 9, fault_mgpu 18, multi_gpu 170, late_mat 167+2 all pass. Running: per-commit walk of the re-split commits (logs/percommit.txt), pre-commit.
+- stack3 done (subagent): `prod/stack3-2569-on-xfer` 9ce6a052, `prod/stack3-2570-on-xfer` 6a613171 on prod/xfer-main e7c52e04; 25/25 commits build; gates pass; details in "Round 2 / stack3 per-commit builds" below.
+
+## Round 2 / stack3 per-commit builds (2026-11-29)
+
+Construction stack over the round-2 transfer PR, one-to-one with the stack2 commits (no adaptation commit): `prod/stack3-2569-on-xfer` = **9ce6a052** (X'' `prod/xfer-main` e7c52e04 + 14),
+`prod/stack3-2570-on-xfer` = **6a613171** (+ 11). Subjects, messages (byte-identical), author = committer = pr2570 identity, author and committer dates = those of the stack2 commits; no co-author
+trailer (`git log --format='%an|%ae|%aI|%cn|%ce|%cI|%B'` of both ranges: no difference). prod/stack2-*, prod/xfer-*, prod/s6* untouched. Worktree `wt-stack3` (at the 2570 head, built).
+
+Construction: `python3 $R/notes/xfer_rebase/build_stack3.py [--xfer prod/xfer-main] [--prefix prod/stack3]` (log `build_stack3.log`; re-running gives the same commit ids). For every stack2 commit c:
+tree(c) + (X'' - X') per file, 3-way; where the stack's version differs, a named rule that asserts the text it replaces (and the number of merge conflicts it expects); every tree is searched for
+the names X'' deleted. No hand-written input file (the union transfer test is derived from the X'' file by rules).
+
+Builds: walked in order in `wt-stack3`, one lock hold per commit (`stack3/walk_build.sh`, results `$R/logs/s3walk.txt`, logs `s3walk_<n>.log`). The walk ran while prod/xfer-main was 821731b1; prod/xfer-main
+then moved to e7c52e04, which differs only in `test/cpp/memory/test_host_or_ownership.cpp` (a file the stack never touches). The built trees are kept as `tmp/stack3-built-25{69,70}-on-xfer`
+(`build_stack3_built.log`); for each of the 25 commits the built tree and the final tree differ in exactly that file (same patch as 821731b1 -> e7c52e04), so the per-commit builds stay valid.
+Both final heads were built again on e7c52e04 (rc=0). One failure on the way: commit 17 at first (the X'' grouping-validation test called the shared-geometry `try_create` that commit 17
+deletes) -> rule added for commits >= 17, commits 1-16 unchanged, walk resumed at 17. Table = `stack3/table.py`:
+
+| # | commit (stack2 commit) | subject | build, clang-format of adapted files | adapted first here |
+|---|---|---|---|---|
+| 1 | cc8653d2 (old 17572e5f) | feat(dynamic-filter): log one outcome line per join key | rc=0, format clean | - |
+| 2 | 9693691f (old 6f68c8cd) | docs(dynamic-filter): add the dynamic-filter glossary | rc=0, format clean | - |
+| 3 | 3e4ca1fa (old 1d3fca06) | feat(dynamic-filter): extract build-input certification | rc=0, format clean | - |
+| 4 | 611ab487 (old d654836d) | feat(dynamic-filter): plan filter construction per key | rc=0, format clean | - |
+| 5 | 9b38ab47 (old 479901b9) | refactor(dynamic-filter): build membership filters from prepared keys | rc=0, format clean | - |
+| 6 | 7baddbe2 (old 09c95144) | feat(dynamic-filter): accumulate Bloom filters for every key type | rc=0, format clean | bloom .cu: `islands` on the per-key `try_create` too, one validation in `create`; `finish_impl` deleted; builder header: `islands` on the per-key `try_create` too; union transfer test: X'' version with per-key block counts |
+| 7 | 2ce92223 (old 711cbae8) | feat(dynamic-filter): stage exact keys and per-batch bounds | rc=0, format clean | - |
+| 8 | d15a4161 (old 68369065) | feat(dynamic-filter): construct filters from certified batches | rc=0, format clean | build_filter_construction.{hpp,cpp}: `route` -> `std::optional<bool> bloom_crossed_host` |
+| 9 | bf2b86b1 (old 5e3ff2a7) | style(dynamic-filter): unify doc comments and UPPER_CASE enumerators | rc=0, format clean | - |
+| 10 | 5eae2570 (old 0198672a) | refactor(dynamic-filter): give the Consumer's static selection one home | rc=0, format clean | - |
+| 11 | a56f7c9a (old cfcb9b9a) | feat(dynamic-filter): record whether a keep estimate is proven | rc=0, format clean | - |
+| 12 | 982db01b (old f35255ff) | feat(dynamic-filter): plan no membership filter for a shadowed key | rc=0, format clean | - |
+| 13 | d9079043 (old 84fa978d) | docs(dynamic-filter): name the Consumer rules a shadow judgement depends on | rc=0, format clean | - |
+| 14 | 9ce6a052 (old 319fa51d) | test(dynamic-filter): check shadowed keys against a real Consumer on random Channels | rc=0, format clean | - |
+| 15 | af3bf70e (old 2d682d5b) | feat(dynamic-filter): construct at every build PARTITION | rc=0, format UNCLEAN | publisher: `host_staged` and the construction log from `bloom_crossed_host`; `route_text` deleted |
+| 16 | c02d3b8f (old befc5a81) | feat(dynamic-filter): construct right-family filters for every key type | rc=0, format UNCLEAN | - |
+| 17 | d098e01a (old 927941cd) | refactor(dynamic-filter): delete the one-shot deposit path | rc=0, format UNCLEAN | bloom .cu: `islands` on the per-key `try_create`, one validation in `create`; builder header: `islands` on the only `try_create`, described in its paragraph; test utils: `make_builder(..., islands)` over the per-key `try_create`; union transfer test: X'' version with per-key block counts, [construction] tags, validation test over the per-key `try_create` |
+| 18 | bf9cbf18 (old 12577d0a) | refactor(config)!: retire enable_dynamic_filter_multi_partition | rc=0, format UNCLEAN | - |
+| 19 | 5f6a2ce9 (old ceb3233f) | docs(dynamic-filter): document unified construction | rc=0, format UNCLEAN | dynamic-filters.md: X'' phrases in the stack's paragraphs |
+| 20 | 922fcad2 (old a862ce53) | feat(dynamic-filter): raise the Bloom budget to the BUILD_PROBE hash-table cap | rc=0, format UNCLEAN | - |
+| 21 | da5db904 (old a1c2bd20) | style(dynamic-filter): unify doc comments in unified construction | rc=0, format clean | - |
+| 22 | 6d27a434 (old ad88c0a3) | feat(dynamic-filter): skip constructing shadowed keys | rc=0, format clean | - |
+| 23 | ec836fe3 (old 6780f9ca) | feat(dynamic-filter): abandon a construction shadowed before it finishes | rc=0, format clean | - |
+| 24 | 2ce69c88 (old 748ef898) | docs(dynamic-filter): document shadowed keys | rc=0, format clean | - |
+| 25 | 6a613171 (old 3de4ff90) | fix(dynamic-filter): log the plan's verdict at the second shadow judgement | rc=0, format clean | - |
+
+"format UNCLEAN" at 15-20 is one over-long comment line of the stack itself in `build_filter_construction.hpp` (same line in stack2, from old b44ba9a6, repaired by the stack's style commit 21);
+every other adapted file is clang-format 20.1.4 clean at every commit (`stack3/check_format.py prod/xfer-main prod/stack3-2570-on-xfer`: 536 (commit, file) pairs, only those 6).
+
+What was adapted (rules of build_stack3.py):
+- Builder (`sirius_dynamic_bloom_filter.cu`, `accumulated_bloom_builder.hpp`), from commit 6: the stack has a second, per-key `try_create` and both forms end in the private `create`, where the islands
+  are computed. `islands = {}` is on both forms (6-16) / on the only form (17+), `create` takes it and holds the ONE validation (the 3-way merge puts X'' block there) and the `host_or_workers_of`
+  lookup. `finish_impl`, `publication_route`, test access: deleted as in X'' (clean hunks). Docs: 6-16 the shared-geometry form documents `islands` (X'' text), the per-key form refers to it; 17+ the
+  only form has no @param list in the stack, so the grouping is described in its paragraph and @throw (`@p` until 20, backticks from the style commit 21).
+- `build_filter_construction.{hpp,cpp}`, inside commit 8 and carried: `std::optional<publication_route> route` -> `std::optional<bool> bloom_crossed_host` (nullopt = no key planned a Bloom filter),
+  block comment at 8, `///<` from 9 (the four members re-aligned by clang-format).
+- Publisher, from commit 15: `host_staged = constructed->bloom_crossed_host.value_or(false)`; log `constructed filters published (Bloom arrays: {})` with `through pinned HOST memory` /
+  `without pinned HOST memory` / `none`; `route_text` deleted. Commits 1-14: X'' hunks apply cleanly.
+- Tests: union transfer test = X'' file with the stack's per-key block counts from commit 6 (own `make_builder(fixture, blocks, islands)` over the per-key `try_create`, one `union_shape` per key in
+  `crosses_host`, different sizes per key), `[construction]` tags and the validation test over the per-key `try_create` from 17; test utils `make_builder(..., islands)` over the per-key form from 17;
+  test_dynamic_filter_accumulation{,_fault}.cpp, test_in_task_publication.cpp: clean 3-way merges.
+- Docs from commit 19: the five X' -> X'' phrase changes of dynamic-filters.md inside the stack's paragraphs (word diff stack2 -> stack3 == word diff X' -> X'').
+
+Trees at the heads (`git diff --stat 3acf9c06 prod/xfer-main` = 22 files, +830 / -613):
+- `git diff --stat 319fa51d 9ce6a052` = 24 files, +856 / -628; `git diff --stat 3de4ff90 6a613171` = 24 files, +853 / -625. Same 22 files plus `build_filter_construction.{hpp,cpp}` (+5/-5, +2/-2:
+  the `route` field and its assignment). Per file the line counts equal X' -> X'' except:
+  1. `sirius_dynamic_bloom_filter.cu` (+36/-44 at 2569, +32/-42 at 2570, X'' +26/-40): the per-key `try_create` and `create` signatures gain the parameter (one line -> three each), both / the one
+     `create(...)` call pass it; at 2570 the shared-geometry form no longer exists.
+  2. `accumulated_bloom_builder.hpp` (+20/-38, +17/-37 vs +13/-35): the same two declarations, the per-key @throw; at 2570 the paragraph instead of X'' @param list.
+  3. `test_dynamic_filter_union_transfer.cpp` (+87/-110 vs +85/-109): per-key `make_builder` / `crosses_host` in place of the shared-geometry ones.
+  4. 2570 only: `dynamic_filter_publisher.cpp` (+5/-19 vs +3/-19: the three-way log argument, re-aligned `planned`), `dynamic_filter_accumulation_test_utils.hpp` (+13/-45 vs +11/-45: the
+     stack's one-line `make_builder` signature becomes four lines).
+
+Gates (`$R/runs/xfer_rr/logs/tests.txt`, logs `s3_*`; tag lists of STACK2_BRIEF.md):
+- 2569 head: unit 753 cases / 215804 assertions pass, fault 27 cases pass. 2570 head: unit 777 cases / 221062 assertions pass, fault 26 cases pass. Was 748 / 772: + 3 cases of the new
+  test_host_or_ownership.cpp (`[host_or]`) + 2 new cases in test_dynamic_filter_unite.cpp (5 -> 7); fault counts unchanged (27 / 26). Fewer assertions: the builder-level tests no longer assert
+  workspace numbers. These four runs were on the built heads (821731b1 base); on the final heads (e7c52e04 base, only test_host_or_ownership.cpp differs) `[host_or]` was re-run: 10 cases pass at each.
+- `[union_transfer]` where that test changes with the builder under it: commits 15 and 17: 7 cases pass each (`s3_mid_<n>_union.log`); commit 6's version is the one in the 2569 head gate.
+
+Not run: full `make test`, timing, full `pixi run make` (extension target), pre-commit hooks other than clang-format.
+Judgement calls to confirm: (1) field name / type `std::optional<bool> bloom_crossed_host`; (2) `islands` documented in the paragraph (not a lone @param) from commit 17; (3) the per-key
+`try_create` @throw wording at 6-16 ("or for islands that the shared-geometry form refuses"); (4) the validation test keeps the shared-geometry form until commit 16 and uses the per-key form from 17;
+(5) `create`'s stale comment "both `try_create` forms" after commit 17 is the stack's own text, left alone.
