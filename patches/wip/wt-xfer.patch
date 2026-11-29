@@ -1,4 +1,29 @@
 # HEAD 3acf9c06e7cb5346c8530165f6c2de2296338c03 branch prod/xfer-main
+diff --git a/docs/super-sirius/dynamic-filters.md b/docs/super-sirius/dynamic-filters.md
+index 0e510973..08317ae6 100644
+--- a/docs/super-sirius/dynamic-filters.md
++++ b/docs/super-sirius/dynamic-filters.md
+@@ -112,9 +112,9 @@ Filter presence is separate from attempt completion. A successfully examined emp
+ 
+ **Publication before deposit.** After scatter and construction of all output owners, the same PARTITION calls `publish_if_final(original_id, task_space, stream)` before returning to the normal deposit path. Only the pending original ID can claim publication, including on retry. Every replica becomes ready before any channel push. Publication resolves before the elected task deposits, so work whose readiness requires that deposit or build completion observes the result. Earlier runnable CONCAT or probe work may see an earlier snapshot; there is no global scan barrier. No executor callback or additional scheduling path is involved. The current task GPU is the reduction root. An unadmitted root declines the filter; a mismatched current device, task space, or stream is a fatal invariant failure.
+ 
+-The builder makes every GPU's partial the bitwise OR of all partials. `accumulated_bloom_builder::finish` hands the partials to `unite` (`src/op/dynamic_filter/detail/union_transfer.hpp`), which uses one mechanism for every machine. When the builder is created, `sirius::memory::peer_islands` groups the replica GPUs into *islands*: sets in which every two GPUs hold a pool grant for each other. Each island has one *leader*, the only GPU of the island that exchanges data with the host; the root leads its island, any other island is led by its first contributing GPU. `union_plan` assigns these roles before anything is submitted, and they never change afterwards. Every array moves chunk by chunk (at most 8 MiB) through up to three stages, and a stage with nothing to do is skipped: (1) *merge*: inside an island, each contributing GPU's chunk is copied with `cudaMemcpyPeerAsync` into the leader's scratch and ORed into the leader's chunk by a GPU kernel; (2) *cross*: between islands, each contributing leader copies its chunk into pinned HOST blocks, the host ORs those copies (`sirius::memory::host_or`, split over the shared `host_or_workers` threads), and every leader copies the result back; with a single contributing island the host ORs nothing and the other leaders copy that island's chunk; (3) *fan-out*: inside an island, every other GPU copies the leader's chunk with `cudaMemcpyPeerAsync`. GPUs that all reach each other therefore never touch the host, GPUs that cannot reach each other at all use only the cross stage, and a machine with GPU pairs uses all three. CUDA failures propagate after every stream the call used has been joined; workspace is released only then. A grant establishes pool permissions after private-pool byte verification, without measuring the physical copy route. The final task remains tracked through publication, so its memory peak and execution timing include this cost.
++The builder makes every GPU's partial the bitwise OR of all partials. `accumulated_bloom_builder::finish` hands the partials to `unite` (`src/op/dynamic_filter/detail/union_transfer.hpp`), which uses one mechanism for every machine. When the builder is created, `sirius::memory::peer_islands` groups the replica GPUs into *islands*: sets in which every two GPUs hold a pool grant for each other. Each island has one *leader*, the only GPU of the island that exchanges data with the host; the root leads its island, any other island is led by its first contributing GPU. `union_plan` assigns these roles before anything is submitted, and they never change afterwards. Every array moves chunk by chunk (at most 8 MiB) through up to three stages, and a stage with nothing to do is skipped: (1) *merge*: inside an island, each contributing GPU's chunk is copied with `cudaMemcpyPeerAsync` into the leader's scratch and ORed into the leader's chunk by a GPU kernel; (2) *cross*: between islands, each contributing leader copies its chunk into pinned HOST blocks, the host ORs those copies (`sirius::memory::host_or`, split over the `host_or_workers` threads of the `sirius_memory_reservation_manager`), and every leader copies the result back; with a single contributing island the host ORs nothing and the other leaders copy that island's chunk; (3) *fan-out*: inside an island, every other GPU copies the leader's chunk with `cudaMemcpyPeerAsync`. GPUs that all reach each other therefore never touch the host, GPUs that cannot reach each other at all use only the cross stage, and a machine with GPU pairs uses all three. CUDA failures propagate after every stream the call used has been joined; workspace is released only then. A grant establishes pool permissions after private-pool byte verification, without measuring the physical copy route. The final task remains tracked through publication, so its memory peak and execution timing include this cost.
+ 
+-For chunk size `C`, the merge scratch of an island with `S` contributing GPUs besides its leader is `min(2, total_chunks) * S * C` on the leader: the root's comes from the explicit task allocator (the accepted cuCascade ignore-limit policy can charge it beyond the reservation against global GPU capacity), another leader's from a reservation in that GPU's space. An island with no such GPU takes no scratch. The cross stage holds one pinned window from the root's fixed-block HOST pool for the whole call: with `K` contributing islands and fixed HOST block size `F` it is `W * (K + 1) * ceil(C/F)*F` for `K >= 2` (one slot per input and one for the OR output) and `W * ceil(C/F)*F` for `K == 1`, where `W = min(2, total_chunks)` chunks are in flight. It never allocates a whole-filter HOST buffer. With no transfers, no workspace is allocated. Refused workspace is replaced during preparation instead of ending the attempt: an island whose merge scratch is refused is split into single-GPU islands, which exchange through the host and need no device scratch, and a refused pinned window is retried at one chunk in flight. Only a pinned window refused at one chunk in flight ends the optional attempt. `finish` reports the route it used (`publication_route`: `NONE`, `PEER`, `PEER_AND_HOST`, `HOST`) and whether workspace was replaced; `accumulation_publications_host_staged` counts finished publications whose Bloom arrays crossed HOST memory, `accumulation_publications_degraded` those with replaced workspace (each also logs one INFO line naming what was refused), and the publication log line names the route.
++For chunk size `C`, the merge scratch of an island with `S` contributing GPUs besides its leader is `min(2, total_chunks) * S * C` on the leader: the root's comes from the explicit task allocator (the accepted cuCascade ignore-limit policy can charge it beyond the reservation against global GPU capacity), another leader's from a reservation in that GPU's space. An island with no such GPU takes no scratch. The cross stage holds one pinned window from the root's fixed-block HOST pool for the whole call: with `K` contributing islands and fixed HOST block size `F` it is `W * (K + 1) * ceil(C/F)*F` for `K >= 2` (one slot per input and one for the OR output) and `W * ceil(C/F)*F` for `K == 1`, where `W = min(2, total_chunks)` chunks are in flight. It never allocates a whole-filter HOST buffer. With no transfers, no workspace is allocated. Refused workspace is replaced during preparation instead of ending the attempt: an island whose merge scratch is refused is split into single-GPU islands, which exchange through the host and need no device scratch, and a refused pinned window is retried at one chunk in flight. Only a pinned window refused at one chunk in flight ends the optional attempt. `finish` reports whether the arrays crossed HOST memory and whether workspace was replaced; `accumulation_publications_host_staged` counts finished publications whose Bloom arrays crossed HOST memory, `accumulation_publications_degraded` those with replaced workspace (each also logs one INFO line naming what was refused), and the publication log line says whether pinned HOST memory was used.
+ 
+ **Completion and failure.** Only actual contributions and publication calls count as active operations. `finish_input()` performs no CUDA work: collecting becomes incomplete, a pending publication becomes abandoned, and an already running publisher may finish. Cancellation or drained targets prevent a later fan-out; any complete filters already pushed remain valid. Rights settle exactly once after the selected outcome exists and active operations reach zero. Safely recoverable optional OOM, host allocation, and transient launch failures terminate the optional attempt locally, including after the pending publication has been claimed, without rescheduling mandatory work. They all precede the fan-out, which cannot fail. Only errors attributable to the optional launch receive transient classification (`is_retryable_launch_error`); the builder checks for a pending CUDA error before each optional launch, so a pre-existing error propagates instead. Unexpected errors and failed CUDA cleanup propagate to the query error path. Error cleanup joins accepted work; if unfinished GPU work cannot be joined, reachable storage is deliberately retained and the leak is counted.
+ 
+@@ -331,7 +331,7 @@ The settings live under `sirius.operator_params`:
+ - Accumulation publishes only a Bloom filter (no IN-list or zone map), and only from a closed FULL input. A single-partition multi-batch build needs one folded delivery unless it has an eligible BUILD_FILTER stage.
+ - Accumulation accepts only `INT32` and `INT64` keys; other admitted key types are counted in `keys_skipped_bloom_unsupported` and publish only from a whole build. An accumulated filter is probed through the same per-carrier adapter as every other membership filter, so it serves every probe carrier its key family accepts. Accumulation applies the fan-out's probe-type rule too: a key none of whose bindings it could serve is skipped before any array is allocated, and each binding the accumulated fan-out cannot serve gets no filter; both are counted as `bindings_skipped_incompatible_probe`.
+ - Accumulated publication keeps the elected PARTITION or BUILD_FILTER task's worker slot and reservation through reduction and its host wait, then permits that task's deposit. It delays work requiring that deposit or build completion; it adds no barrier to already-runnable CONCAT, probe, or scan work.
+-- Accumulated publication copies device to device inside every group of GPUs whose pools grant each other and crosses pinned HOST memory, with a host OR, between groups, so missing peer permission does not decline the filter and refused device scratch only moves a group to the host; a refused pinned HOST window can still end the attempt (see [multi-partition build accumulation](#multi-partition-build-accumulation)). A grant does not measure the physical copy route. Each host OR is split over up to `min(T, 2 * contributing groups)` CPU threads, where `T` is a quarter of the machine's hardware threads, at least 1 and at most 8, and over no more threads than the chunk has 128 KiB parts. The threads are shared by all publications; with fewer free cores a publication is slower. Groups of three or more GPUs, more than two groups, and machines without any peer access are covered by unit tests that divide the real groups, not by a benchmark on such hardware.
++- Accumulated publication copies device to device inside every group of GPUs whose pools grant each other and crosses pinned HOST memory, with a host OR, between groups, so missing peer permission does not decline the filter and refused device scratch only moves a group to the host; a refused pinned HOST window can still end the attempt (see [multi-partition build accumulation](#multi-partition-build-accumulation)). A grant does not measure the physical copy route. Each host OR is split over up to `min(T, 2 * contributing groups)` CPU threads, where `T` is a quarter of the worker startup CPUs (the CPUs the thread pools start on), at least 1 and at most 8, and over no more threads than the chunk has 128 KiB parts. The memory manager starts the `T - 1` helper threads once, on those CPUs, and only when its GPUs form more than one group and `T > 1`; an engine with one GPU, or whose GPUs all reach each other, starts none. The threads are shared by all publications; with fewer free cores a publication is slower. Groups of three or more GPUs, more than two groups, and machines without any peer access are covered by unit tests that divide the real groups, not by a benchmark on such hardware.
+ - Accumulation does not yet judge selectivity: a Bloom filter that keeps most probe rows is still built and applied. Such a filter can cost more than it saves.
+ - Identified producer completion is implemented, but other producer kinds, incremental refinement, and completion-driven early scheduling are not.
+ 
 diff --git a/experimental/doris/doris b/experimental/doris/doris
 --- a/experimental/doris/doris
 +++ b/experimental/doris/doris
@@ -26,3 +51,1409 @@ index cd61e1e2..ba33ef1a 160000
 @@ -1 +1 @@
 -Subproject commit cd61e1e26a038e82d6550a3ebbe0fbbfe7da78e3
 +Subproject commit ba33ef1a2fb3c6519e819cd767bb8fd1677f1323-dirty
+diff --git a/src/cuda/sirius_dynamic_bloom_filter.cu b/src/cuda/sirius_dynamic_bloom_filter.cu
+index de3e4891..fc3be03f 100644
+--- a/src/cuda/sirius_dynamic_bloom_filter.cu
++++ b/src/cuda/sirius_dynamic_bloom_filter.cu
+@@ -14,9 +14,9 @@
+  * limitations under the License.
+  */
+ 
+-#include "memory/host_or.hpp"
+ #include "memory/peer_islands.hpp"
+ #include "memory/runtime_stream_pool.hpp"
++#include "memory/sirius_memory_reservation_manager.hpp"
+ 
+ #include <cudf/table/table_view.hpp>
+ #include <cudf/utilities/error.hpp>
+@@ -668,6 +668,7 @@ struct accumulated_bloom_builder::impl {
+   std::vector<std::unique_ptr<partial>> partials;  // Destroyed before leak_storage.
+   std::vector<std::shared_ptr<sirius_dynamic_bloom_filter>> filters;
+   std::vector<std::uint8_t> islands;  // Per partial: its group of GPUs with mutual pool access
++  sirius::memory::host_or_workers* host_or_workers = nullptr;  // Borrowed from the memory manager
+ };
+ 
+ namespace {
+@@ -703,7 +704,8 @@ accumulated_bloom_builder& accumulated_bloom_builder::operator=(
+ std::optional<accumulated_bloom_builder> accumulated_bloom_builder::try_create(
+   std::vector<key> keys,
+   accumulated_bloom_geometry geometry,
+-  std::span<dynamic_filter_replica_space const> targets)
++  std::span<dynamic_filter_replica_space const> targets,
++  std::span<std::uint8_t const> islands)
+ {
+   auto constexpr maximum = std::numeric_limits<std::size_t>::max();
+   // clang-format off
+@@ -760,6 +762,25 @@ std::optional<accumulated_bloom_builder> accumulated_bloom_builder::try_create(
+     spaces.push_back(entry->space);
+   }
+   state->islands = sirius::memory::peer_islands(spaces);
++  if (!islands.empty()) {
++    // Peer copies are legal only inside the real islands, so a caller may only divide them.
++    bool divides = islands.size() == spaces.size();
++    for (std::size_t left = 0; divides && left < islands.size(); ++left) {
++      for (std::size_t right = left + 1; right < islands.size(); ++right) {
++        divides = divides && (islands[left] != islands[right] ||
++                              state->islands[left] == state->islands[right]);
++      }
++    }
++    if (!divides) {
++      throw accumulation_invariant_error(
++        "[accumulated_bloom_builder::try_create] the islands join GPUs without mutual pool access");
++    }
++    state->islands.assign(islands.begin(), islands.end());
++  }
++  if (!spaces.empty()) {
++    state->host_or_workers =
++      sirius::memory::sirius_memory_reservation_manager::host_or_workers_of(*spaces.front());
++  }
+   return accumulated_bloom_builder{std::move(state)};
+ }
+ 
+@@ -821,21 +842,8 @@ std::optional<accumulated_bloom_builder::publication> accumulated_bloom_builder:
+   rmm::cuda_device_id root_device,
+   ::cuda::stream_ref stream,
+   rmm::device_async_resource_ref scratch_mr)
+-{
+-  auto const workers = sirius::memory::host_or_workers::shared();
+-  return finish_impl(root_device, stream, scratch_mr, {}, union_or_runner::of(*workers), nullptr);
+-}
+-
+-std::optional<accumulated_bloom_builder::publication> accumulated_bloom_builder::finish_impl(
+-  rmm::cuda_device_id root_device,
+-  ::cuda::stream_ref stream,
+-  rmm::device_async_resource_ref scratch_mr,
+-  std::span<std::uint8_t const> islands,
+-  union_or_runner or_runner,
+-  union_report* report)
+ {
+   nvtx_scoped_range range{"dynfilter::accum::finish"};
+-  if (report) { *report = {}; }
+   check_cuda(cudaGetLastError(), "pending CUDA error before accumulated publication");
+   int current_device = -1;
+   check_cuda(cudaGetDevice(&current_device), "cudaGetDevice(publication)");
+@@ -850,22 +858,6 @@ std::optional<accumulated_bloom_builder::publication> accumulated_bloom_builder:
+   auto const* const root = _impl->find(root_device.value());
+   if (root == nullptr) { return std::nullopt; }
+   auto const& partials = _impl->partials;
+-  if (islands.empty()) {
+-    islands = _impl->islands;
+-  } else {
+-    // Peer copies are legal only inside the real islands, so a caller may only divide them.
+-    bool divides = islands.size() == partials.size();
+-    for (std::size_t left = 0; divides && left < islands.size(); ++left) {
+-      for (std::size_t right = left + 1; right < islands.size(); ++right) {
+-        divides = divides && (islands[left] != islands[right] ||
+-                              _impl->islands[left] == _impl->islands[right]);
+-      }
+-    }
+-    if (!divides) {
+-      throw accumulation_invariant_error(
+-        "[accumulated_bloom_builder::finish] the islands join GPUs without mutual pool access");
+-    }
+-  }
+   std::vector<union_shape> shapes;
+   std::vector<std::byte*> arrays;
+   std::vector<union_member> members;
+@@ -890,23 +882,19 @@ std::optional<accumulated_bloom_builder::publication> accumulated_bloom_builder:
+   auto const started = std::chrono::steady_clock::now();
+   try {
+     united = unite({members,
+-                    islands,
++                    _impl->islands,
+                     shapes,
+                     root_index,
+                     stream,
+                     scratch_mr,
+                     root->host_space->get_memory_resource_of<cucascade::memory::Tier::HOST>()},
+-                   or_runner);
++                   _impl->host_or_workers);
+   } catch (unjoined_gpu_work const&) {
+     // As in `enqueue_add`: never free storage that unfinished GPU work may still touch.
+     _impl->leak_storage.store(true);
+     throw;
+   }
+   if (!united) { return std::nullopt; }
+-  auto const route =
+-    united->host_inputs == 0
+-      ? (united->peer_copies ? publication_route::PEER : publication_route::NONE)
+-      : (united->peer_copies ? publication_route::PEER_AND_HOST : publication_route::HOST);
+   SIRIUS_LOG_DEBUG(
+     "[accumulated_bloom_builder::finish] root GPU {} united {} key(s), {} bytes per GPU, on {} "
+     "GPU(s) in {:.3f} ms: {} island(s), {} through the host ({:.3f} ms in host ORs, {:.3f} ms "
+@@ -924,10 +912,8 @@ std::optional<accumulated_bloom_builder::publication> accumulated_bloom_builder:
+     united->host_window_bytes,
+     std::reduce(united->device_scratch_bytes.begin(), united->device_scratch_bytes.end()),
+     united->degraded ? ", degraded" : "");
+-  auto const degraded = united->degraded;
+-  if (report) { *report = std::move(*united); }
+   make_filters(root->device_id);
+-  return publication{{_impl->filters}, route, degraded};
++  return publication{{_impl->filters}, united->host_inputs != 0, united->degraded};
+ }
+ 
+ void accumulated_bloom_builder::make_filters(int root_device)
+diff --git a/src/cuda/union_transfer.cu b/src/cuda/union_transfer.cu
+index f0762816..df534728 100644
+--- a/src/cuda/union_transfer.cu
++++ b/src/cuda/union_transfer.cu
+@@ -207,8 +207,8 @@ struct island_state {
+  */
+ class union_run {
+  public:
+-  union_run(union_request const& request, union_or_runner runner)
+-    : _request{request}, _runner{runner}
++  union_run(union_request const& request, sirius::memory::host_or_workers* workers)
++    : _request{request}, _workers{workers}
+   {
+     _report.device_scratch_bytes.assign(request.members.size(), 0);
+     for (std::size_t array = 0; array < request.shapes.size(); ++array) {
+@@ -256,11 +256,10 @@ class union_run {
+     _inputs       = plan.inputs();
+     _crosses_host = plan.crosses_host();
+     for (std::size_t index = 0; index < _islands.size(); ++index) {
+-      auto& entry         = _islands[index];
+-      auto const& roles   = plan.islands[index];
+-      entry.input         = _crosses_host && roles.contributes();
+-      entry.uploads       = plan.uploads(roles);
+-      _report.peer_copies = _report.peer_copies || !entry.others.empty();
++      auto& entry       = _islands[index];
++      auto const& roles = plan.islands[index];
++      entry.input       = _crosses_host && roles.contributes();
++      entry.uploads     = plan.uploads(roles);
+     }
+     if (_crosses_host && !acquire_window(plan.host_slots())) { return false; }
+     acquire_streams_and_events();
+@@ -455,10 +454,12 @@ class union_run {
+       _report.degraded          = _report.degraded || _window != wanted;
+       _copies.reserve(_slot_blocks);
+       if (_inputs >= 2) {
+-        _parts = static_cast<unsigned>(
+-          std::clamp<std::size_t>(std::min<std::size_t>(_runner.max_parts, 2 * _inputs),
+-                                  1,
+-                                  std::max<std::size_t>(1, _slot_bytes / minimum_part_bytes)));
++        if (_workers != nullptr) {
++          _parts = static_cast<unsigned>(
++            std::clamp<std::size_t>(std::min<std::size_t>(_workers->max_parts(), 2 * _inputs),
++                                    1,
++                                    std::max<std::size_t>(1, _slot_bytes / minimum_part_bytes)));
++        }
+         _or_inputs.resize(_parts * _inputs);
+       }
+       return true;
+@@ -657,15 +658,12 @@ class union_run {
+     auto const started = clock::now();
+     {
+       nvtx_scoped_range or_range{"dynfilter::accum::host_or"};
+-      or_job job{this, position, _chunks[sequence].bytes};
+-      _runner.run(
+-        _runner.executor,
+-        _parts,
+-        [](void* context, unsigned part) noexcept {
+-          auto const& current = *static_cast<or_job const*>(context);
+-          current.owner->combine_part(current.position, current.bytes, part);
+-        },
+-        &job);
++      auto const bytes = _chunks[sequence].bytes;
++      if (_parts == 1) {
++        combine_part(position, bytes, 0);
++      } else {
++        _workers->run(_parts, [&](unsigned part) noexcept { combine_part(position, bytes, part); });
++      }
+     }
+     _report.host_wait_ms += milliseconds{started - arrived}.count();
+     _report.host_or_ms += milliseconds{clock::now() - started}.count();
+@@ -745,18 +743,11 @@ class union_run {
+     }
+   }
+ 
+-  /// One host OR handed to the executor.
+-  struct or_job {
+-    union_run* owner;
+-    std::size_t position;
+-    std::size_t bytes;
+-  };
+-
+   /// Below this many bytes a part is not worth another thread.
+   static constexpr std::size_t minimum_part_bytes = std::size_t{128} << 10;
+ 
+   union_request const& _request;
+-  union_or_runner _runner;
++  sirius::memory::host_or_workers* _workers;  // Null: host ORs run on the calling thread
+   union_report _report;
+   std::vector<chunk> _chunks;     // Every chunk of every array, in submission order
+   std::size_t _slot_bytes   = 0;  // The largest chunk: the size of one scratch or host slot
+@@ -794,12 +785,13 @@ void validate(union_request const& request)
+ 
+ }  // namespace
+ 
+-std::optional<union_report> unite(union_request const& request, union_or_runner or_executor)
++std::optional<union_report> unite(union_request const& request,
++                                  sirius::memory::host_or_workers* workers)
+ {
+   validate(request);
+   std::unique_ptr<union_run> run;
+   try {
+-    run = std::make_unique<union_run>(request, or_executor);
++    run = std::make_unique<union_run>(request, workers);
+     if (!run->prepare()) { return std::nullopt; }
+   } catch (std::bad_alloc const&) {
+     // Nothing was submitted: a refused host allocation only refuses the call.
+diff --git a/src/memory/host_or.cpp b/src/memory/host_or.cpp
+index 1bde717f..928f6eb5 100644
+--- a/src/memory/host_or.cpp
++++ b/src/memory/host_or.cpp
+@@ -16,16 +16,17 @@
+ 
+ #include "memory/host_or.hpp"
+ 
++#include "exec/thread_util.hpp"
+ #include "log/logging.hpp"
+ 
+-#include <cucascade/exec/thread_util.hpp>
+-
+ #include <algorithm>
+ #include <chrono>
+ #include <cstdint>
+ #include <cstring>
+ #include <exception>
++#include <stop_token>
+ #include <thread>
++#include <utility>
+ 
+ #if defined(__x86_64__)
+ #include <immintrin.h>
+@@ -88,6 +89,9 @@ __attribute__((target("avx512f"))) void or_avx512(
+ }
+ #endif
+ 
++/// How long a helper polls for another job after its last one.
++constexpr std::chrono::microseconds spin_window{500};
++
+ void pause() noexcept
+ {
+ #if defined(__x86_64__)
+@@ -108,31 +112,20 @@ void host_or(std::span<std::span<std::byte const> const> inputs, std::span<std::
+   or_words(inputs, out);
+ }
+ 
+-unsigned host_or_workers::thread_budget(unsigned hardware_threads) noexcept
++unsigned host_or_workers::thread_budget(std::size_t cpus) noexcept
+ {
+-  return std::clamp(hardware_threads / 4, 1U, 8U);
++  return static_cast<unsigned>(std::clamp<std::size_t>(cpus / 4, 1, 8));
+ }
+ 
+-std::shared_ptr<host_or_workers> host_or_workers::shared()
+-{
+-  static std::mutex mutex;
+-  static std::weak_ptr<host_or_workers> live;
+-  std::lock_guard lock{mutex};
+-  auto workers = live.lock();
+-  if (!workers) {
+-    workers = std::make_shared<host_or_workers>(thread_budget(std::thread::hardware_concurrency()));
+-    live    = workers;
+-  }
+-  return workers;
+-}
+-
+-host_or_workers::host_or_workers(unsigned threads) : _open_count{0}
++host_or_workers::host_or_workers(unsigned threads, std::span<int const> cpus)
+ {
+   auto const wanted = std::max(threads, 1U) - 1;
+   _helpers.reserve(wanted);
++  // New threads start on the CPUs of the thread that creates them.
++  sirius::exec::scoped_startup_affinity const affinity{cpus};
+   try {
+     while (_helpers.size() < wanted) {
+-      _helpers.emplace_back([this] { help(); });
++      _helpers.emplace_back([this](std::stop_token stop) { help(std::move(stop)); });
+     }
+   } catch (std::exception const& error) {
+     // The system refused another thread. Jobs stay complete with fewer helpers, because the
+@@ -146,25 +139,12 @@ host_or_workers::host_or_workers(unsigned threads) : _open_count{0}
+     });
+   }
+   sirius::log::log_noexcept([&] {
+-    SIRIUS_LOG_DEBUG(
+-      "[host_or_workers] {} helper thread(s) on the {} CPU(s) of the thread that started them.",
+-      _helpers.size(),
+-      cucascade::exec::thread_util::get_current_thread_affinity().size());
++    SIRIUS_LOG_DEBUG("[host_or_workers] {} helper thread(s) on {} CPU(s).",
++                     _helpers.size(),
++                     sirius::exec::thread_util::get_current_thread_affinity().size());
+   });
+ }
+ 
+-host_or_workers::~host_or_workers()
+-{
+-  {
+-    std::lock_guard lock{_mutex};
+-    _stop = true;
+-  }
+-  _wake.notify_all();
+-  for (auto& helper : _helpers) {
+-    helper.join();
+-  }
+-}
+-
+ void host_or_workers::work(job& current) noexcept
+ {
+   for (auto part = current.next.fetch_add(1, std::memory_order_relaxed); part < current.parts;
+@@ -208,15 +188,14 @@ void host_or_workers::run_job(unsigned parts, part_function invoke, void* contex
+   }
+ }
+ 
+-void host_or_workers::help()
++void host_or_workers::help(std::stop_token stop)
+ {
+   using clock = std::chrono::steady_clock;
+-  (void)cucascade::exec::thread_util::set_current_thread_name("host-or");
++  (void)sirius::exec::thread_util::set_current_thread_name("host-or");
+   std::unique_lock lock{_mutex};
+-  for (;;) {
+-    _wake.wait(lock, [this] { return _stop || !_open.empty(); });
+-    if (_stop) { return; }
+-    for (;;) {
++  // The wait returns false only when a stop was requested and no job is open.
++  while (_wake.wait(lock, stop, [this] { return !_open.empty(); })) {
++    do {
+       // Holding the mutex: join the oldest open job.
+       auto* const current = _open.front();
+       current->inside.fetch_add(1, std::memory_order_relaxed);
+@@ -233,9 +212,7 @@ void host_or_workers::help()
+         pause();
+       }
+       lock.lock();
+-      if (_stop || _open.empty()) { break; }
+-    }
+-    if (_stop) { return; }
++    } while (!_open.empty());
+   }
+ }
+ 
+diff --git a/src/memory/host_or.hpp b/src/memory/host_or.hpp
+index 4f697721..ac44055e 100644
+--- a/src/memory/host_or.hpp
++++ b/src/memory/host_or.hpp
+@@ -20,20 +20,21 @@
+  * cores.
+  *
+  * `sirius::op::detail::unite` combines the chunks that several GPUs staged in pinned host memory
+- * with `host_or`. It splits each chunk into parts and hands them to a `host_or_executor`: in the
+- * engine a `host_or_workers` shared by every publication, in tests an `inline_host_or_executor`.
++ * with `host_or`. It splits each chunk into parts and runs them on the `host_or_workers` of the
++ * engine's `sirius_memory_reservation_manager`, or on the calling thread when that manager started
++ * none.
+  */
+ 
+ #pragma once
+ 
+ #include <atomic>
+-#include <chrono>
+ #include <concepts>
+ #include <condition_variable>
+ #include <cstddef>
+ #include <memory>
+ #include <mutex>
+ #include <span>
++#include <stop_token>
+ #include <thread>
+ #include <type_traits>
+ #include <vector>
+@@ -53,34 +54,6 @@ namespace sirius::memory {
+  */
+ void host_or(std::span<std::span<std::byte const> const> inputs, std::span<std::byte> out) noexcept;
+ 
+-/**
+- * @brief Something that runs the parts of one split job, possibly on several threads.
+- *
+- * `run(parts, body)` calls `body(i)` exactly once for each `i` in `[0, parts)` and returns after
+- * every call returned. `max_parts()` is the largest split worth asking for.
+- */
+-template <class Executor>
+-concept host_or_executor = requires(Executor& executor, void (*body)(unsigned) noexcept) {
+-  { executor.max_parts() } noexcept -> std::convertible_to<unsigned>;
+-  { executor.run(2U, body) } noexcept;
+-};
+-
+-/**
+- * @brief Runs every part on the calling thread.
+- */
+-class inline_host_or_executor {
+- public:
+-  [[nodiscard]] unsigned max_parts() const noexcept { return 1; }
+-
+-  template <std::invocable<unsigned> Body>
+-  void run(unsigned parts, Body&& body) noexcept
+-  {
+-    for (unsigned part = 0; part < parts; ++part) {
+-      body(part);
+-    }
+-  }
+-};
+-
+ /**
+  * @brief A fixed set of helper threads that run the parts of split jobs together with the threads
+  * that submit them.
+@@ -90,44 +63,29 @@ class inline_host_or_executor {
+  * submitter. Jobs from different threads share the helpers part by part.
+  *
+  * A helper sleeps while there are no jobs. After finishing a part it keeps polling for the next job
+- * for `spin_window` before it sleeps again, because the jobs of one publication follow each other
+- * faster than a sleeping thread wakes up.
++ * for half a millisecond before it sleeps again, because the jobs of one publication follow each
++ * other faster than a sleeping thread wakes up.
+  *
+- * Helpers run on the CPUs of the thread that constructs the workers, as every new thread does; this
+- * class places nothing. The engine constructs its workers with its memory manager, which
+- * `SiriusContext::initialize` builds while bound to the worker startup CPUs, the set its thread
+- * pools start from. Workers constructed by a thread bound to one CPU share that CPU with it.
++ * No job may be running when the workers are destroyed.
+  */
+ class host_or_workers {
+  public:
+-  /// How long a helper polls for another job after its last one
+-  static constexpr std::chrono::microseconds spin_window{500};
+-
+   /**
+-   * @brief Threads one job may use, the submitter included, on a machine with
+-   * @p hardware_threads: a quarter of them, at least 1 and at most 8.
++   * @brief Threads one job may use, the submitter included, when the helpers may run on @p cpus
++   * CPUs: a quarter of them, at least 1 and at most 8.
+    */
+-  [[nodiscard]] static unsigned thread_budget(unsigned hardware_threads) noexcept;
+-
+-  /**
+-   * @brief The process-wide workers, sized by `thread_budget` of this machine.
+-   *
+-   * They live while any returned pointer does: `sirius_memory_reservation_manager` keeps one for
+-   * the engine's lifetime, so the threads are started once. A caller without a live manager gets
+-   * workers of its own that stop when it releases them.
+-   */
+-  [[nodiscard]] static std::shared_ptr<host_or_workers> shared();
++  [[nodiscard]] static unsigned thread_budget(std::size_t cpus) noexcept;
+ 
+   /**
+    * @brief Starts `threads - 1` helpers, or as many of them as the system allows; starting fewer
+    * logs one warning.
+    *
++   * @throw std::invalid_argument or std::runtime_error if @p cpus is not empty and the calling
++   * thread cannot be bound to it (`sirius::exec::scoped_startup_affinity`)
+    * @param threads Threads one job may use, the submitter included; at least 1
++   * @param cpus The CPUs the helpers may run on; empty for the CPUs of the calling thread
+    */
+-  explicit host_or_workers(unsigned threads);
+-
+-  /// Stops and joins the helpers. No job may be running.
+-  ~host_or_workers();
++  explicit host_or_workers(unsigned threads, std::span<int const> cpus = {});
+ 
+   host_or_workers(host_or_workers const&)            = delete;
+   host_or_workers& operator=(host_or_workers const&) = delete;
+@@ -169,15 +127,14 @@ class host_or_workers {
+   };
+ 
+   void run_job(unsigned parts, part_function invoke, void* context) noexcept;
+-  void help();
++  void help(std::stop_token stop);
+   static void work(job& current) noexcept;
+ 
+   std::mutex _mutex;
+-  std::condition_variable _wake;
+-  std::vector<job*> _open;            ///< Jobs that still want helpers; guarded by `_mutex`
+-  std::atomic<unsigned> _open_count;  ///< `_open.size()`, readable without the mutex
+-  bool _stop = false;                 ///< Guarded by `_mutex`
+-  std::vector<std::thread> _helpers;
++  std::condition_variable_any _wake;
++  std::vector<job*> _open;               ///< Jobs that still want helpers; guarded by `_mutex`
++  std::atomic<unsigned> _open_count{0};  ///< `_open.size()`, readable without the mutex
++  std::vector<std::jthread> _helpers;    ///< Declared last: stopped and joined before the rest
+ };
+ 
+ }  // namespace sirius::memory
+diff --git a/src/memory/sirius_memory_reservation_manager.cpp b/src/memory/sirius_memory_reservation_manager.cpp
+index 8cf695bf..8cba28d6 100644
+--- a/src/memory/sirius_memory_reservation_manager.cpp
++++ b/src/memory/sirius_memory_reservation_manager.cpp
+@@ -19,6 +19,8 @@
+ 
+ #include "cucascade/memory/common.hpp"
+ #include "log/logging.hpp"
++#include "memory/host_or.hpp"
++#include "memory/peer_islands.hpp"
+ #include "memory/pool_peer_access_scan.hpp"
+ 
+ #include <cudf/utilities/memory_resource.hpp>
+@@ -27,8 +29,11 @@
+ 
+ #include <cuda_runtime_api.h>
+ 
++#include <cucascade/exec/thread_util.hpp>
+ #include <cucascade/memory/memory_reservation_manager.hpp>
+ 
++#include <algorithm>
++#include <memory>
+ #include <mutex>
+ #include <shared_mutex>
+ #include <unordered_map>
+@@ -48,6 +53,8 @@ struct gpu_tracking_scope_registry {
+   // GPU space -> the HOST space its manager stages cross-GPU copies through (may be null).
+   std::unordered_map<cucascade::memory::memory_space const*, cucascade::memory::memory_space const*>
+     host_staging;
++  // GPU space -> the host OR helper threads of its manager (null when it started none).
++  std::unordered_map<cucascade::memory::memory_space const*, host_or_workers*> host_or;
+ };
+ 
+ gpu_tracking_scope_registry& gpu_tracking_scopes()
+@@ -59,7 +66,8 @@ gpu_tracking_scope_registry& gpu_tracking_scopes()
+ }  // namespace
+ 
+ sirius_memory_reservation_manager::sirius_memory_reservation_manager(
+-  const std::vector<cucascade::memory::memory_space_config>& configs)
++  const std::vector<cucascade::memory::memory_space_config>& configs,
++  std::span<int const> helper_cpus)
+   : cucascade::memory::memory_reservation_manager(configs)
+ {
+   auto gpu_spaces = this->get_memory_spaces_for_tier(cucascade::memory::Tier::GPU);
+@@ -72,6 +80,14 @@ sirius_memory_reservation_manager::sirius_memory_reservation_manager(
+       "Pool access unavailable: owner GPU {}, accessor GPU {}", owner_device, accessor_device);
+     return true;
+   });
++  // Only GPUs in different islands exchange accumulated filters through a host OR.
++  if (auto const islands = peer_islands(gpu_spaces);
++      std::ranges::any_of(islands, [](auto island) { return island != 0; })) {
++    auto const threads = host_or_workers::thread_budget(
++      helper_cpus.empty() ? cucascade::exec::thread_util::get_current_thread_affinity().size()
++                          : helper_cpus.size());
++    if (threads > 1) { host_or_workers_ = std::make_unique<host_or_workers>(threads, helper_cpus); }
++  }
+   // Allocate bookkeeping before changing process-wide resources.
+   prev_device_mrs_.reserve(gpu_spaces.size());
+   runtime_stream_pools_.reserve(gpu_spaces.size());
+@@ -92,6 +108,7 @@ sirius_memory_reservation_manager::sirius_memory_reservation_manager(
+       }
+       for (auto const* space : gpu_spaces) {
+         registry.host_staging.insert_or_assign(space, staging);
++        registry.host_or.insert_or_assign(space, host_or_workers_.get());
+       }
+     }
+     for (const auto* space : gpu_spaces) {
+@@ -109,6 +126,7 @@ sirius_memory_reservation_manager::sirius_memory_reservation_manager(
+       for (auto const* space : gpu_spaces) {
+         registry.scopes.erase(space);
+         registry.host_staging.erase(space);
++        registry.host_or.erase(space);
+       }
+     }
+     restore_device_resources();
+@@ -125,6 +143,7 @@ sirius_memory_reservation_manager::~sirius_memory_reservation_manager()
+     for (auto const* space : gpu_spaces) {
+       registry.scopes.erase(space);
+       registry.host_staging.erase(space);
++      registry.host_or.erase(space);
+     }
+   }
+   restore_device_resources();
+@@ -175,5 +194,14 @@ cucascade::memory::memory_space const* sirius_memory_reservation_manager::host_s
+   return found == registry.host_staging.end() ? nullptr : found->second;
+ }
+ 
++host_or_workers* sirius_memory_reservation_manager::host_or_workers_of(
++  cucascade::memory::memory_space const& space)
++{
++  auto& registry = gpu_tracking_scopes();
++  std::shared_lock lock{registry.mutex};
++  auto const found = registry.host_or.find(&space);
++  return found == registry.host_or.end() ? nullptr : found->second;
++}
++
+ }  // namespace memory
+ }  // namespace sirius
+diff --git a/src/memory/sirius_memory_reservation_manager.hpp b/src/memory/sirius_memory_reservation_manager.hpp
+index facfbc73..15741631 100644
+--- a/src/memory/sirius_memory_reservation_manager.hpp
++++ b/src/memory/sirius_memory_reservation_manager.hpp
+@@ -17,7 +17,6 @@
+ 
+ #pragma once
+ 
+-#include "memory/host_or.hpp"
+ #include "memory/runtime_stream_pool.hpp"
+ 
+ #include <cuda/memory_resource>
+@@ -27,18 +26,33 @@
+ 
+ #include <memory>
+ #include <optional>
++#include <span>
+ #include <vector>
+ 
+ namespace sirius {
+ namespace memory {
+ 
++class host_or_workers;
++
+ class sirius_memory_reservation_manager : public cucascade::memory::memory_reservation_manager {
+  public:
+   using allocation_tracking_scope =
+     cucascade::memory::reservation_aware_resource_adaptor::AllocationTrackingScope;
+ 
++  /**
++   * @brief Builds the memory spaces of @p configs and installs their allocators.
++   *
++   * Starts `host_or_workers` only when the GPU spaces form two or more islands (`peer_islands`),
++   * the one case in which accumulated-filter publication ORs on the host, and @p helper_cpus allows
++   * more than one thread per OR (`host_or_workers::thread_budget`).
++   *
++   * @param configs The spaces to build; at least one GPU space
++   * @param helper_cpus The CPUs the host OR helper threads may run on; empty for the CPUs of the
++   * calling thread. The engine passes `sirius_config::get_worker_startup_cpus()`
++   */
+   explicit sirius_memory_reservation_manager(
+-    const std::vector<cucascade::memory::memory_space_config>& configs);
++    const std::vector<cucascade::memory::memory_space_config>& configs,
++    std::span<int const> helper_cpus = {});
+ 
+   ~sirius_memory_reservation_manager();
+ 
+@@ -69,11 +83,21 @@ class sirius_memory_reservation_manager : public cucascade::memory::memory_reser
+   [[nodiscard]] static cucascade::memory::memory_space const* host_staging_space(
+     cucascade::memory::memory_space const& space);
+ 
++  /**
++   * @brief Look up the host OR helper threads of the live manager that owns a GPU space.
++   *
++   * Lookups are synchronized; the returned workers live as long as the manager that owns @p space.
++   *
++   * @param space GPU memory space to look up
++   * @return The workers, or nullptr if @p space is unregistered or its manager started no helper
++   * thread
++   */
++  [[nodiscard]] static host_or_workers* host_or_workers_of(
++    cucascade::memory::memory_space const& space);
++
+  private:
+   std::vector<runtime_stream_pool::registration> runtime_stream_pools_;
+-  // Keeps the process-wide host OR helper threads running while a manager exists. The first
+-  // manager starts them, so they run on the CPUs of the thread that constructs it.
+-  std::shared_ptr<host_or_workers> host_or_workers_ = host_or_workers::shared();
++  std::unique_ptr<host_or_workers> host_or_workers_;
+   void restore_device_resources() noexcept;
+ 
+   struct device_resource_registration {
+diff --git a/src/op/dynamic_filter/detail/accumulated_bloom_builder.hpp b/src/op/dynamic_filter/detail/accumulated_bloom_builder.hpp
+index 6fabc8c5..3c076de2 100644
+--- a/src/op/dynamic_filter/detail/accumulated_bloom_builder.hpp
++++ b/src/op/dynamic_filter/detail/accumulated_bloom_builder.hpp
+@@ -19,7 +19,6 @@
+ #include "helper/cuda_launch_error.hpp"
+ #include "log/logging.hpp"
+ #include "op/dynamic_filter/complete_build_inventory.hpp"
+-#include "op/dynamic_filter/detail/union_transfer.hpp"
+ #include "op/dynamic_filter/dynamic_filter_replica_space.hpp"
+ #include "sirius/exception.hpp"
+ 
+@@ -186,20 +185,27 @@ class accumulated_bloom_builder final {
+    * Each GPU's arrays are allocated under their own lease, attached to a new exclusive stream of
+    * that GPU and sized to the exact allocation charge. The calling thread must hold no allocation
+    * tracker for those GPUs; a tracked caller is refused like missing capacity. The GPUs are grouped
+-   * by mutual pool access (`sirius::memory::peer_islands`) once, here; `finish` copies device to
+-   * device inside those groups.
++   * into islands of mutual pool access (`sirius::memory::peer_islands`) once, here; `finish` copies
++   * device to device inside an island. The host OR helper threads of the GPUs'
++   * `sirius_memory_reservation_manager`, if it started any, are borrowed for `finish`.
+    *
+    * @throw cucascade::cuda_error if a pool access query fails
++   * @throw accumulation_invariant_error if @p islands does not hold one id per distinct GPU or
++   * joins GPUs without mutual pool access
+    * @param keys The active keys, in publication order
+    * @param geometry The shared array geometry
+    * @param targets The replica GPUs; each distinct GPU receives one partial
++   * @param islands One island id per distinct GPU of @p targets, in their order, that divides the
++   * islands of mutual pool access further; empty keeps those islands. Tests pass single-GPU islands
++   * to publish as a machine without peer access does
+    * @return The builder, or nullopt iff a lease was refused, after releasing everything built so
+    * far
+    */
+   [[nodiscard]] static std::optional<accumulated_bloom_builder> try_create(
+     std::vector<key> keys,
+     accumulated_bloom_geometry geometry,
+-    std::span<dynamic_filter_replica_space const> targets);
++    std::span<dynamic_filter_replica_space const> targets,
++    std::span<std::uint8_t const> islands = {});
+ 
+   ~accumulated_bloom_builder();
+   accumulated_bloom_builder(accumulated_bloom_builder const&)            = delete;
+@@ -229,16 +235,6 @@ class accumulated_bloom_builder final {
+                                  rmm::cuda_device_id device,
+                                  ::cuda::stream_ref stream);
+ 
+-  /**
+-   * @brief How `finish` moved partials and the union between GPUs.
+-   */
+-  enum class publication_route : std::uint8_t {
+-    NONE,           ///< Nothing moved: one GPU, or no contribution
+-    PEER,           ///< Device-to-device copies only; every GPU reaches every other
+-    PEER_AND_HOST,  ///< Device-to-device copies inside groups, pinned HOST memory between them
+-    HOST            ///< Pinned HOST memory only
+-  };
+-
+   /**
+    * @brief A completed publication.
+    */
+@@ -248,9 +244,10 @@ class accumulated_bloom_builder final {
+      */
+     std::span<std::shared_ptr<sirius_dynamic_bloom_filter> const> filters;
+     /**
+-     * @brief How the union reached every replica.
++     * @brief Whether the arrays crossed pinned HOST memory, which GPUs in different islands
++     * require.
+      */
+-    publication_route route;
++    bool crossed_host;
+     /**
+      * @brief Whether refused workspace made `finish` use the host where it would have copied
+      * between devices, or fewer chunks in flight.
+@@ -340,25 +337,6 @@ class accumulated_bloom_builder final {
+     sirius_dynamic_bloom_filter const& filter, rmm::cuda_device_id device);
+ 
+  private:
+-  friend struct accumulated_bloom_test_access;
+-
+-  /**
+-   * @brief `finish` with its policy injected; tests reach it through
+-   * `accumulated_bloom_test_access`.
+-   *
+-   * @throw accumulation_invariant_error if @p islands joins GPUs without mutual pool access
+-   * @param islands One island id per replica GPU, dividing the builder's own islands further
+-   * (single-GPU islands make a machine without peer access); empty for the builder's own
+-   * @param or_runner Runs the host ORs
+-   * @param report Receives the workspace `unite` held, when not null
+-   */
+-  [[nodiscard]] std::optional<publication> finish_impl(rmm::cuda_device_id root,
+-                                                       ::cuda::stream_ref stream,
+-                                                       rmm::device_async_resource_ref scratch_mr,
+-                                                       std::span<std::uint8_t const> islands,
+-                                                       union_or_runner or_runner,
+-                                                       union_report* report);
+-
+   struct impl;
+   explicit accumulated_bloom_builder(std::unique_ptr<impl> state) noexcept;
+ 
+diff --git a/src/op/dynamic_filter/detail/union_transfer.hpp b/src/op/dynamic_filter/detail/union_transfer.hpp
+index d9daba65..e57c1aae 100644
+--- a/src/op/dynamic_filter/detail/union_transfer.hpp
++++ b/src/op/dynamic_filter/detail/union_transfer.hpp
+@@ -36,8 +36,6 @@
+ 
+ #pragma once
+ 
+-#include "memory/host_or.hpp"
+-
+ #include <rmm/resource_ref.hpp>
+ 
+ #include <cuda/stream>
+@@ -53,6 +51,10 @@ class fixed_size_host_memory_resource;
+ class memory_space;
+ }  // namespace cucascade::memory
+ 
++namespace sirius::memory {
++class host_or_workers;
++}  // namespace sirius::memory
++
+ namespace sirius::op::detail {
+ 
+ /**
+@@ -96,7 +98,6 @@ struct union_report {
+   std::uint8_t islands          = 0;  ///< Islands after any split
+   std::uint8_t host_inputs      = 0;  ///< Islands that copied to the host; 0 without a cross stage
+   std::uint8_t window_chunks    = 0;  ///< Chunks in flight per host input; 0 without a cross stage
+-  bool peer_copies              = false;  ///< Whether any merge or fan-out stage ran
+   bool degraded                 = false;  ///< An island was split or the window was halved
+   std::size_t host_window_bytes = 0;      ///< Pinned bytes held
+   double host_or_ms             = 0;      ///< Time the calling thread spent in host ORs
+@@ -104,30 +105,6 @@ struct union_report {
+   std::vector<std::size_t> device_scratch_bytes;  ///< Per member: its tracked scratch charge
+ };
+ 
+-/**
+- * @brief A borrowed `host_or_executor` with its type erased, so that `unite` compiles once.
+- */
+-struct union_or_runner {
+-  using part_function = void (*)(void* context, unsigned part) noexcept;
+-
+-  void* executor;      ///< The borrowed executor
+-  unsigned max_parts;  ///< Its `max_parts()`
+-  /// Calls the executor's `run` with a body that calls `part(context, index)`
+-  void (*run)(void* executor, unsigned parts, part_function part, void* context) noexcept;
+-
+-  /// Borrows @p executor, which must outlive every use of the result.
+-  template <sirius::memory::host_or_executor Executor>
+-  [[nodiscard]] static union_or_runner of(Executor& executor) noexcept
+-  {
+-    return {&executor,
+-            static_cast<unsigned>(executor.max_parts()),
+-            [](void* erased, unsigned parts, part_function part, void* context) noexcept {
+-              static_cast<Executor*>(erased)->run(
+-                parts, [&](unsigned index) noexcept { part(context, index); });
+-            }};
+-  }
+-};
+-
+ /**
+  * @brief Makes every member's arrays equal to the bitwise OR of all members' arrays and returns
+  * once every array is complete.
+@@ -155,12 +132,13 @@ struct union_or_runner {
+  * @throw unjoined_gpu_work if that join fails. The call has then abandoned its workspace without
+  * freeing it, and the caller must keep the arrays allocated
+  * @param request The arrays and where they live
+- * @param or_executor Splits each host OR over threads; see `union_or_runner::of`
++ * @param workers Threads that share each host OR with the calling thread; null runs it on the
++ * calling thread alone
+  * @return The report, or nullopt, with nothing submitted and nothing held, iff the pinned window
+  * was refused at one chunk in flight or any other allocation of the preparation, on the host or on
+  * a device, threw `std::bad_alloc`. Refused merge scratch is not such a case: it splits the island
+  */
+ [[nodiscard]] std::optional<union_report> unite(union_request const& request,
+-                                                union_or_runner or_executor);
++                                                sirius::memory::host_or_workers* workers);
+ 
+ }  // namespace sirius::op::detail
+diff --git a/src/op/dynamic_filter/dynamic_filter_publisher.cpp b/src/op/dynamic_filter/dynamic_filter_publisher.cpp
+index b4a63ead..6a4a00ab 100644
+--- a/src/op/dynamic_filter/dynamic_filter_publisher.cpp
++++ b/src/op/dynamic_filter/dynamic_filter_publisher.cpp
+@@ -84,20 +84,6 @@ using detail::recoverable;
+ /// A field of the publication counters; a reason an attempt ended is counted by setting it to one.
+ using counter_field = std::uint64_t dynamic_filter_stats_snapshot::*;
+ 
+-/// How an accumulated Bloom publication moved its arrays between GPUs, for the log.
+-[[nodiscard]] constexpr std::string_view route_text(
+-  detail::accumulated_bloom_builder::publication_route route) noexcept
+-{
+-  using enum detail::accumulated_bloom_builder::publication_route;
+-  switch (route) {
+-    case NONE: return "no transfer between GPUs";
+-    case PEER: return "peer copies";
+-    case PEER_AND_HOST: return "peer copies and pinned HOST memory";
+-    case HOST: return "pinned HOST memory";
+-  }
+-  return "an unknown route";
+-}
+-
+ /**
+  * @brief The probe storage type of every binding, per admitted key of @p plan; a key that no
+  * binding reads has none.
+@@ -470,10 +456,8 @@ struct dynamic_filter_publication_session::state {
+         skip_locked(&dynamic_filter_stats_snapshot::accumulations_skipped_admission);
+         return;
+       }
+-      auto const filters = published_filters->filters;
+-      using route        = detail::accumulated_bloom_builder::publication_route;
+-      bool const host_staged =
+-        published_filters->route == route::HOST || published_filters->route == route::PEER_AND_HOST;
++      auto const filters     = published_filters->filters;
++      bool const host_staged = published_filters->crossed_host;
+       {
+         std::scoped_lock lock(mutex);
+         outcome.membership_filters_built = filters.size();
+@@ -505,7 +489,7 @@ struct dynamic_filter_publication_session::state {
+         SIRIUS_LOG_INFO(
+           "[dynamic_filter_publication_session] accumulated Bloom published ({}): {} filter(s) "
+           "pushed to {} target(s), {:.1f} ms after the final contribution.",
+-          route_text(published_filters->route),
++          host_staged ? "through pinned HOST memory" : "without pinned HOST memory",
+           counts.pushed,
+           counts.active_targets,
+           latency ? std::chrono::duration<double, std::milli>(*latency).count() : 0.0);
+diff --git a/src/sirius_context.cpp b/src/sirius_context.cpp
+index 7f6391ce..7fb2e025 100644
+--- a/src/sirius_context.cpp
++++ b/src/sirius_context.cpp
+@@ -1057,7 +1057,7 @@ void SiriusContext::initialize(const sirius::parsed_sirius_config& config)
+   }
+ 
+   memory_manager_ = std::make_unique<sirius::memory::sirius_memory_reservation_manager>(
+-    config_.get_memory_space_configs());
++    config_.get_memory_space_configs(), config_.get_worker_startup_cpus());
+ 
+   // Session cache for pinned GPU-resident cuVS ANN indexes. Takes the memory
+   // manager so an index build can reserve its GPU footprint through Sirius.
+diff --git a/test/cpp/operator/dynamic_filter_accumulation_test_utils.hpp b/test/cpp/operator/dynamic_filter_accumulation_test_utils.hpp
+index 8ce60582..6d13a529 100644
+--- a/test/cpp/operator/dynamic_filter_accumulation_test_utils.hpp
++++ b/test/cpp/operator/dynamic_filter_accumulation_test_utils.hpp
+@@ -17,7 +17,6 @@
+ #pragma once
+ 
+ #include "data/data_batch_utils.hpp"
+-#include "memory/host_or.hpp"
+ #include "memory/pool_peer_access.hpp"
+ #include "memory/sirius_memory_reservation_manager.hpp"
+ #include "op/dynamic_filter/complete_build_inventory.hpp"
+@@ -59,6 +58,7 @@
+ #include <mutex>
+ #include <numeric>
+ #include <optional>
++#include <span>
+ #include <stdexcept>
+ #include <thread>
+ #include <utility>
+@@ -78,46 +78,9 @@
+ #include <sanitizer/tsan_interface.h>
+ #endif
+ 
+-namespace sirius::op::detail {
+-
+-/**
+- * @brief How a test wants `accumulated_bloom_builder::finish` to run; the defaults are
+- * production's.
+- */
+-struct accumulated_bloom_finish_options {
+-  /// One island id per fixture GPU, dividing the real islands; empty keeps them
+-  std::span<std::uint8_t const> islands{};
+-  bool inline_or       = false;    ///< Run the host ORs on the calling thread only
+-  union_report* report = nullptr;  ///< Receives the workspace the transfer held
+-};
+-
+-/**
+- * @brief Reaches `accumulated_bloom_builder::finish_impl` from tests.
+- */
+-struct accumulated_bloom_test_access {
+-  static auto finish(accumulated_bloom_builder& builder,
+-                     rmm::cuda_device_id root,
+-                     ::cuda::stream_ref stream,
+-                     rmm::device_async_resource_ref mr,
+-                     accumulated_bloom_finish_options how = {})
+-  {
+-    if (how.inline_or) {
+-      sirius::memory::inline_host_or_executor executor;
+-      return builder.finish_impl(
+-        root, stream, mr, how.islands, union_or_runner::of(executor), how.report);
+-    }
+-    auto const workers = sirius::memory::host_or_workers::shared();
+-    return builder.finish_impl(
+-      root, stream, mr, how.islands, union_or_runner::of(*workers), how.report);
+-  }
+-};
+-
+-}  // namespace sirius::op::detail
+-
+ namespace sirius::test::accumulation {
+ 
+-using batch_ptr      = std::shared_ptr<cucascade::data_batch>;
+-using builder_access = sirius::op::detail::accumulated_bloom_test_access;
++using batch_ptr = std::shared_ptr<cucascade::data_batch>;
+ 
+ inline constexpr std::size_t mib = std::size_t{1} << 20;
+ 
+@@ -292,14 +255,13 @@ void wait_until(Predicate done, std::chrono::milliseconds timeout = std::chrono:
+ }
+ 
+ /**
+- * @brief Number of visible GPUs.
+- */
+-/**
+- * @brief Island ids that put every GPU in an island of its own, as on a machine without peer
+- * access; pass the first `n` to `builder_access::options::islands`.
++ * @brief Island ids that put every GPU in an island of its own, as on a machine without peer access; pass the first `n` to `make_builder` or `accumulated_bloom_builder::try_create`.
+  */
+ inline constexpr std::array<std::uint8_t, 8> separate_gpus{0, 1, 2, 3, 4, 5, 6, 7};
+ 
++/**
++ * @brief Number of visible GPUs.
++ */
+ [[nodiscard]] inline int visible_gpus()
+ {
+   int count = 0;
+@@ -777,16 +739,19 @@ inline bool publish_behind_gates(fixture const& owner,
+ 
+ /**
+  * @brief Builds a diagnostic accumulator using the fixture's two integer columns.
++ *
++ * @param islands One island id per fixture GPU, dividing the real islands; empty keeps them
+  */
+ inline sirius::op::detail::accumulated_bloom_builder make_builder(
+   fixture const& owner,
+   sirius::op::detail::accumulated_bloom_geometry geometry,
+-  std::size_t keys = 2)
++  std::size_t keys                      = 2,
++  std::span<std::uint8_t const> islands = {})
+ {
+   using builder = sirius::op::detail::accumulated_bloom_builder;
+   std::vector<builder::key> active{{0, cudf::data_type{cudf::type_id::INT32}}};
+   if (keys == 2) { active.push_back({1, cudf::data_type{cudf::type_id::INT64}}); }
+-  auto result = builder::try_create(std::move(active), geometry, owner.spaces);
++  auto result = builder::try_create(std::move(active), geometry, owner.spaces, islands);
+   REQUIRE(result);
+   return std::move(*result);
+ }
+diff --git a/test/cpp/operator/test_dynamic_filter_unite.cpp b/test/cpp/operator/test_dynamic_filter_unite.cpp
+index 949dc045..7bc330c8 100644
+--- a/test/cpp/operator/test_dynamic_filter_unite.cpp
++++ b/test/cpp/operator/test_dynamic_filter_unite.cpp
+@@ -77,6 +77,13 @@ std::vector<std::uint8_t> split_pairs(std::array<bool, 2> split)
+   if (split[1]) { ids[3] = 3; }
+   return ids;
+ }
++
++/// The two ways a call runs its host ORs: shared with `workers`, and on the calling thread alone.
++std::array<sirius::memory::host_or_workers*, 2> with_and_without(
++  sirius::memory::host_or_workers& workers)
++{
++  return {&workers, nullptr};
++}
+ }  // namespace
+ 
+ TEST_CASE(
+@@ -96,28 +103,28 @@ TEST_CASE(
+   auto const largest = std::min<std::size_t>(block * 5 / 2 / 16 * 16, 3 * 1024 * kib);
+   ut::gpu_arrays data{fixture, mixed_shapes(largest), 0x5eed + devices};
+   sirius::memory::host_or_workers workers{4};
+-  sirius::memory::inline_host_or_executor inline_or;
+   std::size_t calls = 0;
+   for (auto const& islands : ut::refinements(real)) {
+     for (std::size_t root = 0; root < devices; ++root) {
+       for (unsigned mask = 0; mask < (1U << devices); ++mask, ++calls) {
+-        CAPTURE(devices, ut::describe(islands), root, mask);
+-        auto* const host       = data.host(root);
+-        auto const host_before = host->get_total_allocated_bytes();
+-        auto const baseline    = fixture.allocated_bytes();
+-        // Every third call finds the arrays already complete; the others find their content still
+-        // queued behind a pause.
+-        data.reset(mask, std::chrono::microseconds{(calls % 3) * 700});
+-        auto const report = calls % 2 == 0 ? data.unite(islands, mask, root, workers)
+-                                           : data.unite(islands, mask, root, inline_or);
+-        REQUIRE(report);
+-        CHECK_FALSE(report->degraded);
+-        CHECK(ut::workspace_difference(
+-                *report, ut::expect_workspace(islands, mask, root, data.shapes(), block)) == "");
+-        CHECK(data.streams_idle());
+-        CHECK(host->get_total_allocated_bytes() == host_before);
+-        CHECK(fixture.allocated_bytes() == baseline);
+-        CHECK(data.difference(data.expected(mask)) == "");
++        for (auto* const or_workers : with_and_without(workers)) {
++          CAPTURE(devices, ut::describe(islands), root, mask, or_workers != nullptr);
++          auto* const host       = data.host(root);
++          auto const host_before = host->get_total_allocated_bytes();
++          auto const baseline    = fixture.allocated_bytes();
++          // Every third mask finds the arrays already complete; the others find their content
++          // still queued behind a pause.
++          data.reset(mask, std::chrono::microseconds{(calls % 3) * 700});
++          auto const report = data.unite(islands, mask, root, or_workers);
++          REQUIRE(report);
++          CHECK_FALSE(report->degraded);
++          CHECK(ut::workspace_difference(
++                  *report, ut::expect_workspace(islands, mask, root, data.shapes(), block)) == "");
++          CHECK(data.streams_idle());
++          CHECK(host->get_total_allocated_bytes() == host_before);
++          CHECK(fixture.allocated_bytes() == baseline);
++          CHECK(data.difference(data.expected(mask)) == "");
++        }
+       }
+     }
+   }
+@@ -147,14 +154,16 @@ TEST_CASE("unite is exact for arrays of no bytes, one word and odd chunk sizes",
+   for (auto const& islands : ut::refinements(real)) {
+     for (std::size_t root = 0; root < devices; ++root) {
+       for (unsigned mask = 0; mask < (1U << devices); ++mask) {
+-        CAPTURE(shapes.size(), ut::describe(islands), root, mask);
+-        data.reset(mask, std::chrono::microseconds{300});
+-        auto const report = data.unite(islands, mask, root, workers);
+-        REQUIRE(report);
+-        CHECK(ut::workspace_difference(
+-                *report, ut::expect_workspace(islands, mask, root, data.shapes(), block)) == "");
+-        CHECK(data.streams_idle());
+-        CHECK(data.difference(data.expected(mask)) == "");
++        for (auto* const or_workers : with_and_without(workers)) {
++          CAPTURE(shapes.size(), ut::describe(islands), root, mask, or_workers != nullptr);
++          data.reset(mask, std::chrono::microseconds{300});
++          auto const report = data.unite(islands, mask, root, or_workers);
++          REQUIRE(report);
++          CHECK(ut::workspace_difference(
++                  *report, ut::expect_workspace(islands, mask, root, data.shapes(), block)) == "");
++          CHECK(data.streams_idle());
++          CHECK(data.difference(data.expected(mask)) == "");
++        }
+       }
+     }
+   }
+@@ -179,7 +188,6 @@ TEST_CASE("the workspace of four GPUs in two pairs and of four separate GPUs, sp
+     unsigned mask;
+     std::size_t root;
+     std::uint8_t host_inputs;
+-    bool peer_copies;
+     std::size_t window_slots;  // Pinned chunk slots per chunk in flight
+     std::vector<std::size_t> device_scratch_bytes;
+   };
+@@ -187,17 +195,17 @@ TEST_CASE("the workspace of four GPUs in two pairs and of four separate GPUs, sp
+   std::vector<std::uint8_t> const separate{0, 1, 2, 3};
+   std::vector<expectation> const expectations{
+     // Both pairs merge one source and exchange through the host: two inputs and the OR output.
+-    {pairs, 0b1111, 0, 2, true, 3, {scratch(1), 0, scratch(1), 0}},
++    {pairs, 0b1111, 0, 2, 3, {scratch(1), 0, scratch(1), 0}},
+     // The root leads its pair; the other pair is led by its first GPU.
+-    {pairs, 0b1111, 3, 2, true, 3, {scratch(1), 0, 0, scratch(1)}},
++    {pairs, 0b1111, 3, 2, 3, {scratch(1), 0, 0, scratch(1)}},
+     // The root contributes nothing but still merges its pair's contributor.
+-    {pairs, 0b0010, 0, 1, true, 1, {scratch(1), 0, 0, 0}},
++    {pairs, 0b0010, 0, 1, 1, {scratch(1), 0, 0, 0}},
+     // The far pair is led by its only contributor, which needs no scratch.
+-    {pairs, 0b1000, 0, 1, true, 1, {0, 0, 0, 0}},
+-    {pairs, 0b0110, 0, 2, true, 3, {scratch(1), 0, 0, 0}},
+-    {separate, 0b1111, 1, 4, false, 5, {0, 0, 0, 0}},
+-    {separate, 0b0101, 0, 2, false, 3, {0, 0, 0, 0}},
+-    {separate, 0b0100, 0, 1, false, 1, {0, 0, 0, 0}}};
++    {pairs, 0b1000, 0, 1, 1, {0, 0, 0, 0}},
++    {pairs, 0b0110, 0, 2, 3, {scratch(1), 0, 0, 0}},
++    {separate, 0b1111, 1, 4, 5, {0, 0, 0, 0}},
++    {separate, 0b0101, 0, 2, 3, {0, 0, 0, 0}},
++    {separate, 0b0100, 0, 1, 1, {0, 0, 0, 0}}};
+   auto const real = ut::real_islands(fixture);
+   for (auto const& expected : expectations) {
+     CAPTURE(ut::describe(expected.islands), expected.mask, expected.root);
+@@ -205,7 +213,6 @@ TEST_CASE("the workspace of four GPUs in two pairs and of four separate GPUs, sp
+     auto const derived =
+       ut::expect_workspace(expected.islands, expected.mask, expected.root, data.shapes(), block);
+     CHECK(derived.host_inputs == expected.host_inputs);
+-    CHECK(derived.peer_copies == expected.peer_copies);
+     CHECK(derived.window_chunks == 2);
+     CHECK(derived.host_window_bytes == 2 * expected.window_slots * slot);
+     CHECK(derived.device_scratch_bytes == expected.device_scratch_bytes);
+@@ -216,12 +223,11 @@ TEST_CASE("the workspace of four GPUs in two pairs and of four separate GPUs, sp
+       continue;
+     }
+     data.reset(expected.mask);
+-    auto const report = data.unite(expected.islands, expected.mask, expected.root, workers);
++    auto const report = data.unite(expected.islands, expected.mask, expected.root, &workers);
+     REQUIRE(report);
+     CHECK_FALSE(report->degraded);
+     CHECK(report->islands == (expected.islands == pairs ? 2 : 4));
+     CHECK(report->host_inputs == expected.host_inputs);
+-    CHECK(report->peer_copies == expected.peer_copies);
+     CHECK(report->window_chunks == 2);
+     CHECK(report->host_window_bytes == 2 * expected.window_slots * slot);
+     CHECK(report->device_scratch_bytes == expected.device_scratch_bytes);
+@@ -229,6 +235,65 @@ TEST_CASE("the workspace of four GPUs in two pairs and of four separate GPUs, sp
+   }
+ }
+ 
++TEST_CASE("the workspace after one island's merge scratch is refused, spelled out",
++          "[dynamic_filter][unite][multi_gpu]")
++{
++  if (lacks_gpus(4)) { return; }
++  acc::fixture fixture({.devices = 4});
++  auto const real = ut::real_islands(fixture);
++  if (real != std::vector<std::uint8_t>{0, 0, 1, 1}) {
++    WARN("test needs the GPU pairs {0,1} and {2,3}; skipping");
++    return;
++  }
++  // Three chunks of 256 KiB per array: two chunks are in flight.
++  constexpr std::size_t chunk = 256 * kib;
++  ut::gpu_arrays data{fixture, {{3 * chunk, chunk}, {2 * chunk + 32, chunk}}, 6};
++  sirius::memory::host_or_workers workers{4};
++  auto* const host   = data.host(0);
++  auto const block   = host->get_block_size();
++  auto const slot    = (chunk + block - 1) / block * block;
++  auto const scratch = tracked_replica_allocation_bytes(2 * chunk);
++  auto const want    = data.expected(0b1111);
++  // Half of the runs make their host ORs on the calling thread alone.
++  auto* const or_workers = GENERATE(true, false) ? &workers : nullptr;
++  CAPTURE(or_workers != nullptr);
++  auto const baseline    = fixture.allocated_bytes();
++  auto const host_before = host->get_total_allocated_bytes();
++  rmm::cuda_set_device_raii root_guard{rmm::cuda_device_id{0}};
++  data.reset(0b1111);
++  std::optional<union_report> report;
++  std::vector<std::size_t> scratch_bytes;
++  SECTION("refused root scratch moves the root's pair to the host; the other pair still merges")
++  {
++    // A task reservation that admits nothing more: its allocator refuses the root's scratch.
++    auto refusing_task = sirius::op::detail::scoped_replica_reservation::try_acquire(
++      fixture.gpu(0), 256, fixture.publication_stream(0));
++    REQUIRE(refusing_task);
++    report        = data.unite(real, 0b1111, 0, or_workers, refusing_task->allocator());
++    scratch_bytes = {0, 0, scratch, 0};
++  }
++  SECTION("a refused scratch lease on the other pair's leader moves only that pair to the host")
++  {
++    // GPU 2 leads the second pair; with its space fully reserved its scratch lease is refused.
++    auto const hog = fixture.gpu(2).make_reservation_or_null(fixture.reservable(2));
++    REQUIRE(hog);
++    report        = data.unite(real, 0b1111, 0, or_workers);
++    scratch_bytes = {scratch, 0, 0, 0};
++  }
++  REQUIRE(report);
++  CHECK(report->degraded);
++  // The split pair's GPUs are islands of their own: three inputs and the OR output.
++  CHECK(report->islands == 3);
++  CHECK(report->host_inputs == 3);
++  CHECK(report->window_chunks == 2);
++  CHECK(report->host_window_bytes == 2 * 4 * slot);
++  CHECK(report->device_scratch_bytes == scratch_bytes);
++  CHECK(data.streams_idle());
++  CHECK(host->get_total_allocated_bytes() == host_before);
++  CHECK(fixture.allocated_bytes() == baseline);
++  CHECK(data.difference(want) == "");
++}
++
+ TEST_CASE("unite stays exact when device scratch and pinned memory are refused together",
+           "[dynamic_filter][unite][multi_gpu]")
+ {
+@@ -245,10 +310,12 @@ TEST_CASE("unite stays exact when device scratch and pinned memory are refused t
+   constexpr std::size_t largest = 1536 * kib;
+   ut::gpu_arrays data{fixture, mixed_shapes(largest), 4242};
+   sirius::memory::host_or_workers workers{4};
+-  auto* const host      = data.host(root);
+-  auto const block      = host->get_block_size();
+-  auto const slot       = (largest + block - 1) / block * block;
+-  auto const root_pair  = root / 2;
++  // Odd combinations run their host ORs on the calling thread alone.
++  auto* const or_workers = (refuse + root) % 2 == 0 ? &workers : nullptr;
++  auto* const host       = data.host(root);
++  auto const block       = host->get_block_size();
++  auto const slot        = (largest + block - 1) / block * block;
++  auto const root_pair   = root / 2;
+   auto const other_pair = 1 - root_pair;
+   for (unsigned mask : {0b1111U, 0b0101U, 0b1010U, 0b0110U, 0b0001U, 0b1000U, 0b1100U, 0b0011U}) {
+     CAPTURE(refuse, root, mask);
+@@ -299,7 +366,7 @@ TEST_CASE("unite stays exact when device scratch and pinned memory are refused t
+         taken = host->allocate_multiple_blocks(host->get_available_memory() - 5 * slot);
+       }
+       auto const host_before = host->get_total_allocated_bytes();
+-      report                 = data.unite(ut::real_islands(fixture), mask, root, workers, scratch);
++      report = data.unite(ut::real_islands(fixture), mask, root, or_workers, scratch);
+       CHECK(host->get_total_allocated_bytes() == host_before);
+     }
+     refusing_task.reset();
+@@ -323,7 +390,7 @@ TEST_CASE(
+   constexpr std::size_t threads = 6;
+   constexpr std::size_t rounds  = 40;
+   constexpr unsigned everyone   = 0b1111;
+-  auto const workers            = sirius::memory::host_or_workers::shared();
++  sirius::memory::host_or_workers workers{4};
+   std::vector<std::string> failures(threads);
+   {
+     std::vector<std::jthread> callers;
+@@ -335,7 +402,7 @@ TEST_CASE(
+           for (std::size_t round = 0; round < rounds; ++round) {
+             auto const& islands = groupings[(index + round) % groupings.size()];
+             data.reset(everyone);
+-            if (!data.unite(islands, everyone, index % 4, *workers)) {
++            if (!data.unite(islands, everyone, index % 4, &workers)) {
+               throw std::runtime_error{"refused"};
+             }
+             if (auto const where = data.difference(want); !where.empty()) {
+diff --git a/test/cpp/operator/test_dynamic_filter_unite_fault.cpp b/test/cpp/operator/test_dynamic_filter_unite_fault.cpp
+index aa744b20..9d1bf2a1 100644
+--- a/test/cpp/operator/test_dynamic_filter_unite_fault.cpp
++++ b/test/cpp/operator/test_dynamic_filter_unite_fault.cpp
+@@ -117,7 +117,7 @@ TEST_CASE(
+       {
+         fault injection{operation, cudaErrorInvalidValue, call};
+         try {
+-          report = data.unite(islands, entry.mask, entry.root, workers);
++          report = data.unite(islands, entry.mask, entry.root, &workers);
+         } catch (sirius::op::detail::accumulation_cuda_error const&) {
+           ended = outcome::CUDA_ERROR_AFTER_JOIN;
+         } catch (cucascade::cuda_error const&) {
+@@ -143,7 +143,7 @@ TEST_CASE(
+       CHECK(fixture.allocated_bytes() == baseline);
+       CHECK(host->get_total_allocated_bytes() == host_before);
+       // Whatever the failed call left in the arrays, a second call completes the union.
+-      auto const again = data.unite(islands, entry.mask, entry.root, workers);
++      auto const again = data.unite(islands, entry.mask, entry.root, &workers);
+       REQUIRE(again);
+       CHECK(data.difference(want) == "");
+       if (call == last_call) { break; }
+@@ -177,7 +177,7 @@ TEST_CASE("delaying any single submitted call of a unite never changes the union
+       std::optional<union_report> report;
+       {
+         fault injection{operation, cudaSuccess, call, nullptr, std::chrono::milliseconds{4}};
+-        report   = data.unite(islands, entry.mask, entry.root, workers);
++        report   = data.unite(islands, entry.mask, entry.root, &workers);
+         consumed = injection.consumed();
+       }
+       REQUIRE(report);
+diff --git a/test/cpp/operator/unite_test_utils.hpp b/test/cpp/operator/unite_test_utils.hpp
+index 392da895..8449ff04 100644
+--- a/test/cpp/operator/unite_test_utils.hpp
++++ b/test/cpp/operator/unite_test_utils.hpp
+@@ -27,6 +27,7 @@
+ #pragma once
+ 
+ #include "dynamic_filter_accumulation_test_utils.hpp"
++#include "memory/host_or.hpp"
+ #include "memory/peer_islands.hpp"
+ #include "op/dynamic_filter/detail/union_transfer.hpp"
+ #include "op/dynamic_filter/dynamic_filter_replica_reservation.hpp"
+@@ -115,11 +116,9 @@ namespace sirius::test::unite {
+  * @brief What a `unite` call that is refused no workspace must report.
+  */
+ struct expected_workspace {
+-  bool moves                    = false;  ///< Whether any byte is copied
+   std::size_t islands           = 0;
+   std::size_t host_inputs       = 0;
+   std::size_t window_chunks     = 0;
+-  bool peer_copies              = false;
+   std::size_t host_window_bytes = 0;
+   std::vector<std::size_t> device_scratch_bytes;  ///< Per member
+ };
+@@ -160,18 +159,13 @@ struct expected_workspace {
+   expected.islands = ids.size();
+   expected.device_scratch_bytes.assign(members, 0);
+   if (members < 2 || (mask & ((1U << members) - 1)) == 0 || chunks == 0) { return expected; }
+-  expected.moves       = true;
+   auto const in_flight = std::min<std::size_t>(2, chunks);
+   std::size_t inputs   = 0;
+   for (auto const id : ids) {
+     std::vector<std::size_t> contributors;
+-    std::size_t size = 0;
+     for (std::size_t member = 0; member < members; ++member) {
+-      if (island_ids[member] != id) { continue; }
+-      ++size;
+-      if (contributes(member)) { contributors.push_back(member); }
++      if (island_ids[member] == id && contributes(member)) { contributors.push_back(member); }
+     }
+-    expected.peer_copies = expected.peer_copies || size >= 2;
+     if (contributors.empty()) { continue; }
+     ++inputs;
+     auto const leader  = island_ids[root] == id ? root : contributors.front();
+@@ -204,7 +198,6 @@ struct expected_workspace {
+        {differs("islands", report.islands, expected.islands),
+         differs("host_inputs", report.host_inputs, expected.host_inputs),
+         differs("window_chunks", report.window_chunks, expected.window_chunks),
+-        differs("peer_copies", report.peer_copies, expected.peer_copies),
+         differs("host_window_bytes", report.host_window_bytes, expected.host_window_bytes)}) {
+     if (!text.empty()) { return text; }
+   }
+@@ -377,17 +370,16 @@ class gpu_arrays {
+    * @param island_ids One island id per GPU, dividing the real islands
+    * @param mask Bit `m` is set iff member `m` contributes
+    * @param root The member that runs the call
+-   * @param executor Runs the host ORs
++   * @param workers Share the host ORs with the calling thread; null runs them on it alone
+    * @param root_scratch Allocates the root's merge scratch; the root GPU's default allocator when
+    * absent
+    * @return What `unite` returned
+    */
+-  template <sirius::memory::host_or_executor Executor>
+   [[nodiscard]] std::optional<sirius::op::detail::union_report> unite(
+     std::span<std::uint8_t const> island_ids,
+     unsigned mask,
+     std::size_t root,
+-    Executor& executor,
++    sirius::memory::host_or_workers* workers,
+     std::optional<rmm::device_async_resource_ref> root_scratch = std::nullopt)
+   {
+     std::vector<sirius::op::detail::union_member> members;
+@@ -407,7 +399,7 @@ class gpu_arrays {
+        ::cuda::stream_ref{_members[root].root_stream->value()},
+        root_scratch ? *root_scratch : _fixture.gpu(device).get_default_allocator(),
+        host(root)},
+-      sirius::op::detail::union_or_runner::of(executor));
++      workers);
+   }
+ 
+   /**

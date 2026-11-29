@@ -471,3 +471,14 @@ Not changed, pre-existing in the old stack (same blobs): clang-format difference
 style commit 21) and in `src/planner/sirius_plan_comparison_join.cpp` (both heads; pre-commit on X'..2569 head fails only on that file). All files this rebuild adapted are
 clang-format 20.1.4 clean at every commit. Not run: benchmarks / timing (out of scope), the full unit suite (only the gates above).
 Judgement calls to confirm: wording of the adapted construction log line (`(Bloom arrays: <route>|none)`), and "ends" in the multi-gpu-architecture.md sentence.
+
+## Checkpoint log 5 (round 2: structure F2 / F3 / F4, owner-approved; 2026-11-29)
+- Start: prod/xfer-main 3acf9c06 kept as `prod/xfer-main-round1`. Work in $R/wt-xfer (working tree edits, then history rebuilt as 3 branches: prod/xfer-1-islands-hostor, prod/xfer-2-unite, prod/xfer-3-switch = prod/xfer-main).
+- Design decisions (fixed before coding):
+  F2: `host_or_workers(threads, cpus)`: std::jthread + stop token + condition_variable_any, helpers started inside `exec::scoped_startup_affinity(cpus)`; no `shared()`.
+      Manager ctor gets a 2nd parameter `helper_cpus` (SiriusContext passes `config_.get_worker_startup_cpus()`; empty = CPUs of the constructing thread); it creates the workers only when
+      `peer_islands(gpu spaces)` has >= 2 islands AND `thread_budget(cpus) > 1`; lookup is the static `sirius_memory_reservation_manager::host_or_workers_of(space)` (same registry as `host_staging_space`), nullptr = no helper thread.
+  F4: `unite(request, host_or_workers*)` (null = OR on the calling thread); concept / inline executor / `union_or_runner` deleted. `try_create(keys, geometry, targets, islands = {})` validates a test grouping once;
+      `finish(root, stream, mr)` only; `publication{filters, crossed_host, degraded}`; `union_report` loses `peer_copies`. Builder-level tests assert union + crossed_host + degraded + no leftover bytes;
+      workspace numbers are asserted only by the direct `unite` tests (the builder no longer exposes them).
+- 05:15 src edits done in wt-xfer working tree (library builds); tests being adapted by a subagent; history split script: notes/xfer_rebase/round2/split_xfer.py (+ messages/).
