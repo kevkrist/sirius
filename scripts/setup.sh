@@ -12,7 +12,7 @@ cd repo
 git remote add fork git@github.com:kevkrist/sirius.git 2>/dev/null || true
 git fetch -q fork '+refs/heads/dfperf/proto/*:refs/heads/proto/*' '+refs/heads/dfperf/mb/*:refs/heads/mb/*' \
   '+refs/heads/dfperf/prod/*:refs/heads/prod/*' '+refs/heads/dfperf/apply/*:refs/heads/apply/*' \
-  '+refs/heads/dfperf/verify/*:refs/heads/verify/*' \
+  '+refs/heads/dfperf/verify/*:refs/heads/verify/*' '+refs/heads/dfperf/review/*:refs/heads/review/*' \
   +refs/heads/dfperf/backup/pr2569-a2d6bd5a:refs/heads/pr2569 +refs/heads/dfperf/backup/pr2570-ae939824:refs/heads/pr2570
 git rev-parse pr2569 pr2570
 git checkout pr2570

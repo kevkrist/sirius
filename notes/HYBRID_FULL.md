@@ -16,3 +16,4 @@
 - 22:12 resumed by a fresh agent: submodules now complete; rebuild of 905b9ade started (bin/build.sh, waits on the machine lock). abba.sh changed to ONE lock hold per query (forward then reversed arms). T binary $R/repo ae939824 is built (14:50).
 - 22:21 build rc=0 at 22:21, HEAD 905b9ade clean. m2 chunk 1 started (drive2.sh).
 - 22:43 m2 q3 done (1/17, all 16 rc=0, results identical). Per query ~7 min of lock + ~15 min lock wait (4+ other agents queue).
+- 01:49 chunk 1 ended: 2/17 done, all rc=0. drive2.sh now checkpoints per query.

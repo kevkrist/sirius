@@ -9,7 +9,7 @@ mkdir -p $D/patches/wip; cd $R/repo && git worktree list --porcelain | awk '/^wo
   n=$(basename $w); (cd $w && { echo "# HEAD $(git rev-parse HEAD) branch $(git branch --show-current)"; git diff HEAD; git ls-files -o --exclude-standard | grep -E '\.(cpp|hpp|cu|cuh|md|sh|py|txt|cmake)$' | head -200 | while read f; do git diff --no-index /dev/null "$f"; done; } > $D/patches/wip/$n.patch 2>/dev/null)
   [ $(wc -l < $D/patches/wip/$n.patch) -le 1 ] && rm -f $D/patches/wip/$n.patch
 done
-cd $R/repo && for b in $(git for-each-ref --format='%(refname:short)' refs/heads/proto refs/heads/mb refs/heads/prod); do git push -q -f fork "$b:refs/heads/dfperf/$b" 2>&1 | grep -v '^remote:'; done
+cd $R/repo && for b in $(git for-each-ref --format='%(refname:short)' refs/heads/proto refs/heads/mb refs/heads/prod refs/heads/review refs/heads/verify refs/heads/apply); do git push -q -f fork "$b:refs/heads/dfperf/$b" 2>&1 | grep -v '^remote:'; done
 touch $D/.last_backup
 cd $D && git add -A && git -c user.name="Kevin Kristensen" -c user.email="kkristensen@nvidia.com" commit -qm "dfperf checkpoint $(date -u +%F\ %H:%M)" 2>/dev/null; git push -q -f git@github.com:kevkrist/sirius.git HEAD:refs/heads/dfperf/notes 2>&1 | grep -v '^remote:'
 echo backup done
