@@ -268,12 +268,28 @@ def union_test(n, xpp_text):
     if 'geometry_of' in s:
         sys.exit('rule "union test": geometry_of still used')
     if n >= ONE_FORM:
+        # The grouping validation test creates builders itself; the shared-geometry form it calls is gone.
+        s = swap(s,
+                 '  auto const create = [&](std::span<std::uint8_t const> ids) {\n'
+                 '    return builder_type::try_create(\n'
+                 '      {{0, cudf::data_type{cudf::type_id::INT32}}, {1, cudf::data_type{cudf::type_id::INT64}}},\n'
+                 '      acc::bloom_geometry(8000),\n'
+                 '      fixture.spaces,\n'
+                 '      ids);\n'
+                 '  };\n',
+                 '  auto const blocks = acc::bloom_geometry(8000).blocks;\n'
+                 '  auto const create = [&](std::span<std::uint8_t const> ids) {\n'
+                 '    return builder_type::try_create({{0, cudf::data_type{cudf::type_id::INT32}, blocks},\n'
+                 '                                     {1, cudf::data_type{cudf::type_id::INT64}, blocks}},\n'
+                 '                                    fixture.spaces,\n'
+                 '                                    ids);\n'
+                 '  };\n', 'union test grouping validation')
         tags = s.count('[dynamic_filter][multi_partition][union_transfer]')
         s = s.replace('[dynamic_filter][multi_partition][union_transfer]', '[dynamic_filter][construction][union_transfer]')
         if tags == 0 or '[multi_partition]' in s:
             sys.exit('rule "union test": tags')
     return s, ('union transfer test: X\'\' version with per-key block counts'
-               + (', [construction] tags' if n >= ONE_FORM else ''))
+               + (', [construction] tags, validation test over the per-key `try_create`' if n >= ONE_FORM else ''))
 
 
 DF_DOC_PHRASES = (
