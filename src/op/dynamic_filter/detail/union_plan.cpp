@@ -15,6 +15,7 @@
  */
 
 #include "op/dynamic_filter/detail/union_plan.hpp"
+#include "review_mut.hpp"
 
 #include <algorithm>
 #include <cstddef>
@@ -36,7 +37,7 @@ union_plan union_plan::make(std::span<std::uint8_t const> island_ids,
   auto const add_island = [&](std::uint8_t id, std::size_t leader) {
     island entry{static_cast<std::uint8_t>(leader), contributed[leader], {}, {}};
     for (std::size_t member = 0; member < members; ++member) {
-      if (island_ids[member] != id || member == leader) { continue; }
+      if ((review::mut("plan_group") ? (island_ids[member] | 1) != (id | 1) : island_ids[member] != id) || member == leader) { continue; }
       entry.others.push_back(static_cast<std::uint8_t>(member));
       if (contributed[member]) { entry.sources.push_back(static_cast<std::uint8_t>(member)); }
     }
@@ -52,7 +53,7 @@ union_plan union_plan::make(std::span<std::uint8_t const> island_ids,
     }
     auto leader = first;
     for (auto member = first; member < members; ++member) {
-      if (island_ids[member] == id && contributed[member]) {
+      if (island_ids[member] == id && contributed[member] && !review::mut("plan_leader")) {
         leader = member;
         break;
       }

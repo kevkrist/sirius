@@ -15,6 +15,7 @@
  */
 
 #include "memory/peer_islands.hpp"
+#include "review_mut.hpp"
 #include "memory/runtime_stream_pool.hpp"
 #include "memory/sirius_memory_reservation_manager.hpp"
 
@@ -762,6 +763,7 @@ std::optional<accumulated_bloom_builder> accumulated_bloom_builder::try_create(
     spaces.push_back(entry->space);
   }
   state->islands = sirius::memory::peer_islands(spaces);
+  if (review::mut("sep")) { for (std::size_t i = 0; i < state->islands.size(); ++i) { state->islands[i] = static_cast<std::uint8_t>(i); } }
   if (!islands.empty()) {
     // Peer copies are legal only inside the real islands, so a caller may only divide them.
     bool divides = islands.size() == spaces.size();
@@ -775,7 +777,7 @@ std::optional<accumulated_bloom_builder> accumulated_bloom_builder::try_create(
       throw accumulation_invariant_error(
         "[accumulated_bloom_builder::try_create] the islands join GPUs without mutual pool access");
     }
-    state->islands.assign(islands.begin(), islands.end());
+    if (!review::mut("ignore_islands")) { state->islands.assign(islands.begin(), islands.end()); }
   }
   if (!spaces.empty()) {
     state->host_or_workers =
@@ -888,7 +890,7 @@ std::optional<accumulated_bloom_builder::publication> accumulated_bloom_builder:
                     stream,
                     scratch_mr,
                     root->host_space->get_memory_resource_of<cucascade::memory::Tier::HOST>()},
-                   _impl->host_or_workers);
+                   review::mut("b_noworkers") ? nullptr : _impl->host_or_workers);
   } catch (unjoined_gpu_work const&) {
     // As in `enqueue_add`: never free storage that unfinished GPU work may still touch.
     _impl->leak_storage.store(true);
@@ -913,7 +915,9 @@ std::optional<accumulated_bloom_builder::publication> accumulated_bloom_builder:
     std::reduce(united->device_scratch_bytes.begin(), united->device_scratch_bytes.end()),
     united->degraded ? ", degraded" : "");
   make_filters(root->device_id);
-  return publication{{_impl->filters}, united->host_inputs != 0, united->degraded};
+  return publication{{_impl->filters},
+                     review::mut("b_cross_always") || (united->host_inputs != 0 && !review::mut("b_nocross")),
+                     united->degraded && !review::mut("b_nodeg")};
 }
 
 void accumulated_bloom_builder::make_filters(int root_device)

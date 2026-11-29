@@ -16,6 +16,7 @@
 
 #include "cuda/device_copy_batch.hpp"
 #include "memory/host_or.hpp"
+#include "review_mut.hpp"
 #include "memory/runtime_stream_pool.hpp"
 
 #include <rmm/cuda_device.hpp>
@@ -248,7 +249,7 @@ class union_run {
         // Its members replace it as single-member islands, which need no scratch; the first of
         // them is now at `index`.
         plan             = plan.split(index);
-        _report.degraded = true;
+        _report.degraded = !review::mut("nodeg_split");
         continue;
       }
       ++index;
@@ -267,6 +268,7 @@ class union_run {
     _report.islands       = static_cast<std::uint8_t>(_islands.size());
     _report.host_inputs   = static_cast<std::uint8_t>(_crosses_host ? _inputs : 0);
     _report.window_chunks = static_cast<std::uint8_t>(_window);
+    if (review::mut("alldeg")) { _report.degraded = true; }
     return true;
   }
 
@@ -301,7 +303,7 @@ class union_run {
     }
     for (std::size_t sequence = 0; sequence < count; ++sequence) {
       submit_merge(sequence);
-      if (_crosses_host) {
+      if (_crosses_host && !review::mut("nocross1")) {
         submit_download(sequence);
         submit_upload(sequence);
       }
@@ -451,7 +453,7 @@ class union_run {
         throw accumulation_invariant_error{"the array union's HOST window is smaller than asked"};
       }
       _report.host_window_bytes = _window_blocks->size_bytes();
-      _report.degraded          = _report.degraded || _window != wanted;
+      _report.degraded          = _report.degraded || (_window != wanted && !review::mut("nodeg_window"));
       _copies.reserve(_slot_blocks);
       if (_inputs >= 2) {
         if (_workers != nullptr) {
@@ -727,6 +729,8 @@ class union_run {
                                   : !entry.sources.empty() ? &entry.merged[sequence % 2]
                                                            : nullptr;
       for (auto const member : entry.others) {
+        if (review::mut("nofan") && &entry != &_islands.front()) { continue; }
+        if (review::mut("nofan_last") && member == entry.others.back() && sequence + 1 == _chunks.size()) { continue; }
         rmm::cuda_set_device_raii guard{rmm::cuda_device_id{device_of(member)}};
         if (settled != nullptr) {
           check_cuda(cudaStreamWaitEvent(stream_of(member), settled->get(), 0),
