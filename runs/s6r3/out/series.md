@@ -1,0 +1,10 @@
+- `c87d40b3 feat(dynamic-filter): read channel and session terminal state without a lock`
+- `2c311135 test(dynamic-filter): guarantee a finalized construction site leaves its session terminal`
+- `f162e66c feat(pipeline): request operators when a pipeline finishes`
+- `1110c507 feat(partition): record the bytes and rows a PARTITION's tasks routed`
+- `08e99acd feat(hash-join): decide Early Probe Activation and its Memory Admission`
+- `7e919a6d feat(hash-join): find a probe side's Started Consumers and latch one early activation`
+- `4a69fad7 feat(hash-join): activate the probe side early, off by default`
+- `a7d1a356 feat(hash-join): activate the probe side early for joins that publish dynamic filters`
+- `26c65c57 feat(hash-join): activate the probe side early for every eligible BUILD_PROBE join`
+- `cb764adc docs(hash-join): document Early Probe Activation`

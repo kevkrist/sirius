@@ -572,6 +572,258 @@ Confirmation on the committed tree (clean full build of f8be56a3, `r2_fullbuild_
 
 Not run for the round-2 head (another agent): per-commit build + own tests for both branches, full `pixi run make test`, pre-commit on the S6 files (only the clang-format hook was run on the changed files), TSan + ASan on the S6 test sets, identity 22/22 against the base binary, timing all_joins vs off (last figure: -524 ms). For c4, c5 and c6 only the touched translation units were checked with `-fsyntax-only` (`runs/s6m/logs/r2_syntax_*.log`).
 
+## 10. Round 3 (2026-11-29; answers REVIEW_S6_PR_R2.md; rebased onto the restructured stack; all gates)
+
+### 10.1 Heads and base
+
+| Branch | Round 2 (kept as `<branch>-round2`) | Round 3 |
+|---|---|---|
+| `prod/s6` | f8be56a3 (9 commits on 3de4ff90) | **cb764adc** (10 commits on 6a613171) |
+| `prod/s6-contract-2570` | c110a38d | **2c311135** (same two commits, rebased) |
+
+Base used: `prod/stack3-2570-on-xfer` **6a613171be5f24a3f3c78ae0ead59a63fb6a44a6**. The 9 round-2 commits rebased onto it without a conflict (`git rebase --onto 6a613171 3de4ff90 prod/s6`) and needed no adaptation: S6 touches none of the names the transfer PR replaced (`publication_route`, `finish_impl`, the host-OR workers). One-to-one commits, plus the one new commit F3 asks for. Author and committer of every commit = identity of `pr2570`, no trailer, no fixup commit. Trailing blank lines that the earlier fold tools had left in the commit messages are removed.
+
+Series (oldest first):
+
+- `c87d40b3 feat(dynamic-filter): read channel and session terminal state without a lock`
+- `2c311135 test(dynamic-filter): guarantee a finalized construction site leaves its session terminal`
+- `f162e66c feat(pipeline): request operators when a pipeline finishes`
+- `1110c507 feat(partition): record the bytes and rows a PARTITION's tasks routed`
+- `08e99acd feat(hash-join): decide Early Probe Activation and its Memory Admission`
+- `7e919a6d feat(hash-join): find a probe side's Started Consumers and latch one early activation`
+- `4a69fad7 feat(hash-join): activate the probe side early, off by default`
+- `a7d1a356 feat(hash-join): activate the probe side early for joins that publish dynamic filters`
+- `26c65c57 feat(hash-join): activate the probe side early for every eligible BUILD_PROBE join`
+- `cb764adc docs(hash-join): document Early Probe Activation`
+
+How the history was made (reproducible): `runs/s6r3/bin/split_record.sh` inserts the routing-record commit (the three PARTITION files as of the old "Started Consumers" commit) after the Closure Wake commit, all later trees unchanged; `runs/s6r3/bin/fold.py wip/s6-r3-split wip/s6-r3-tested-tree <branch> runs/s6r3/fold.json` then folds the round-3 changes into the commits that own the text (per file 3-way; hand overrides only for the interim `@file` comment of `early_probe_activation.hpp` in two commits, `runs/s6r3/ovr/`). The folded tip is asserted equal to the tested tree `wip/s6-r3-tested-tree`.
+
+Worktrees: `$R/wt-s6` (prod/s6, full build = the timed binary), `$R/wt-s6-split` (per-commit walk, full suite), `$R/wt-review-s6-tsan` (branch `san/s6-r3` = head + the 2 san-only commits), `$R/wt-review-s6-r2` (detached head + the temporary `[r3_dbg]` logging `runs/s6r3/out/r3dbg_patch.diff`, used for the charge validation only; the reviewer's uncommitted lines are saved in `runs/s6r3/out/review_r2_worktree_uncommitted_backup.diff`). Scripts, logs, tables: `$R/runs/s6r3/{bin,logs,out}`.
+
+### 10.2 Per finding
+
+**F1 (P2) the 3x charge under-counted narrow builds. FIXED: the charge is now the engine's own cost model of a BUILD_PROBE build, applied to the bytes and rows really routed.**
+
+- How the build's GPU need arises (read from the code): (1) the partition's batches land on the GPU, `bytes`; (2) the build CONCAT writes them into one table of the same size and then releases them, `2 x bytes` while it runs (`sirius_physical_concat::execute`: one concatenation per partition; a partition of a single batch is forwarded without a copy); (3) `sirius_physical_hash_join::execute` builds one of `cudf::hash_join`, `cudf::distinct_hash_join`, `cudf::filtered_join` over that table and keeps table and build batch in the partition's slot, `bytes + rows x 16`. MARK joins (three tables) are not eligible for Early Probe Activation, so one table per row is the case to cover.
+- The charge: `build_partition_demand(bytes, rows) = bytes + max(bytes, rows x config::BUILD_PROBE_HASH_TABLE_BYTES_PER_ROW)` per partition (`src/op/early_probe_activation.hpp`), summed per GPU by `charge_build_partition`. `build_copies` and `charge_build_bytes` are gone. The 16 is not a second copy: it is the constant `compute_hash_join_partition_strategy` uses to select BUILD_PROBE. The hash-table cap (`max_build_hash_table_bytes`) is not used: the cap bounds a per-GPU average and does not bound hash skew, while the record has each partition's own rows, so nothing has to be capped.
+- The routing record therefore carries rows as well as bytes: `routing_record::destinations` is a vector of `routed_total{bytes, rows}`. A batch whose rows cannot be read (a representation `representation_num_rows` does not know) counts as the largest value, like an unreadable size, so its join is refused.
+- "Never too low": the absolute sentence is deleted from the header and from `memory-management.md`. What they state instead, and what holds: the charge is never below the engine's cost model for the build, i.e. `max(2 x bytes, bytes + rows x 16)` with the real bytes and rows of every partition. What that model leaves out is named in both places: the slots cuDF adds when it rounds a hash table's capacity (the constant's own comment in `sirius_config.hpp` says "capacity rounding and auxiliary allocations are excluded"; measured: 512 B to 1 KiB on a table of a few rows, see the table below), and a key column that `prepare_join_keys` restores from a compressed carrier and the slot keeps beside its hash table (`built_table_cast_columns`; did not occur on any of the 55 benchmark joins). See 10.5 for the decision this leaves open.
+- Not grossly too high: for a build that stays on the GPU and has no STRING column the charge equals the measured need (ratio 1.00); see the table.
+- Tests: `build_partition_demand ...` (narrow / equal / wide / empty / saturation), `charge_build_partition ...`; "Memory Admission sets aside what the routed build needs until its hash table is built" runs every engine-free Memory Admission case for a 4 B/row, an 8 B/row and a 32 B/row build and turns the verdict at exactly `max(2 x bytes, bytes + rows x 16)` and one byte below it (this is the regression test the review proposed, in all four fates of the batch). Mutant check by construction: the old 3x passes only the 8 B/row shape.
+
+**F2 (P3) after a host round trip the build table is 4 B/row larger than the routed bytes. CAUSE ESTABLISHED; the record now holds the size after the round trip.**
+
+- Cause (measured, then read in the code). Temporary per-column logging at the PARTITION sink and at the hash-table build (`runs/s6r3/bin/apply_f2dbg.py`, 15g TEST config, q9; log `runs/s6r2/r3f2_15g/`): the difference is exactly `4 x (rows + 1)` bytes per STRING column, and zero for builds without one. q9 join 22 (INT32 + STRING, 10,000,000 rows): 150,794,964 B at the sink and on the partition that never left the GPU, 190,794,968 B on the three partitions that came back from host memory; 190,794,968 - 150,794,964 = 40,000,004 = 4 x 10,000,001. q9 join 29 (43,481,836 rows, one STRING column): 1,177,473,778 - 1,003,546,430 = 173,927,348 = 4 x 43,481,837. q9 join 19 (one INT32 column): equal. The code: cuCascade's host-to-GPU conversion rebuilds a STRING column with 64-bit offsets (`cucascade/src/cudf/representation_converter_builtins.cpp`, `reconstruct_column`: the INT32 offsets child is cast to INT64; the disk-to-GPU path does the same, with the comment "cudf 26.06+ requires INT64 offsets"). So it is not two tiers reporting one batch differently: the batch really is larger on the GPU after the trip (and both offset buffers exist for a moment during the cast). The reviewer's "one 4-byte-per-row column represented more compactly before the trip" is the 32-bit offsets child.
+- Fix: record the right size. `sirius::landed_size_in_bytes(representation)` (`src/data/data_batch_utils.{hpp,cpp}`) = `get_uncompressed_data_size_in_bytes()` plus 4 bytes for every 32-bit STRING offset the representation has (GPU table, host table or disk table; nested columns included). `sirius_physical_partition::sink` records that as the batch's bytes. Property: the record holds the size the batch has on a GPU after a move to host memory and back, which is at least its size before.
+- Why not "make `get_uncompressed_data_size_in_bytes()` agree across tiers" (the review's cheapest route): the tiers do agree; the widening happens in the conversion. Removing the widening is a cuCascade change (a submodule, and by its comment a cuDF requirement), outside this PR. CONCAT's group sizing reads the same decoded size and is untouched.
+- Cost of the choice: a build with STRING columns that never leaves the GPU is charged 4 B per row and STRING column that it does not use (charge / need up to 1.29 on the benchmark, table below). That is the stated principle of the rule (residency is not a fact the build can rely on) applied to the size as well.
+- Evidence after the fix (instrumented head, 15g TEST config, `python3 runs/s6r3/bin/charge_table.py v15g`): q9 join 22 recorded 190,794,968 B on all four partitions, built 150,794,964 (not spilled) or 190,794,968 (spilled): never below, equal after the trip; join 29 recorded 1,177,473,802, built 1,177,473,778 after the trip (24 B above: one extra offset per routed batch). Charge / need on the spilled partitions: 1.00 (+0 B and +48 B).
+- Tests: `the routing record counts a STRING column as it is after a move to host memory and back` (`test_physical_partition.cpp`): the recorded bytes are the decoded bytes + 4 per offset, and after a real move to host and back the batch's decoded size equals what was recorded. The test fails if cuCascade stops widening, which is the signal to drop the term.
+
+**T1 (P3) no concurrent test of the record; "record before deposit" pinned only through an error path. ADOPTED + a deterministic ordering test.**
+
+- `concurrent deposits keep the routing record exact and never behind the repository` (`test_physical_partition.cpp`, `[physical_partition][routing_record][concurrent]`): the reviewer's probe P1 (8 threads x 40 execute + sink rounds over a 4-way hash layout, a reader that compares the repository with the record), rewritten on the PR's fixture, rows checked as well as bytes. In the commit that introduces the record.
+- `a hint racing the build PARTITION's deposits never decides on a partial build` (`test_early_probe_activation_races.cpp`, `[early_probe][race]`): probe P2 (48 claimed inputs, 4 depositing threads, 2 threads asking the join's hint, room = the build's demand or one byte less, pipeline seen finished before or after the deposits). It needs the join's hint, which does not exist in the record's commit, so it sits in the commit that adds the hint ("activate the probe side early, off by default"), next to the other race tests.
+- New, deterministic, for mutant M3 (bytes recorded after the deposit): `a batch's size is in the routing record before the batch is deposited, its input after`: a CONCAT whose `on_input_batch_pushed` hook (called before the batch enters the repository) reads `routing()` and must already see the batch's bytes and rows, with `routed_inputs` still 0. In the record's commit.
+- TSan: both race tests in the sanitizer selection, plus 3 more repetitions of `[routing_record][concurrent],[early_probe][race]`: pass 3/3 (7 cases, 24471 assertions each); reports 0 / 1 / 1, both inside DuckDB's bundled jemalloc.
+
+**F3 (P3) commit structure. DONE.** The routing record is its own commit, `feat(partition): record the bytes and rows a PARTITION's tasks routed`, placed after the Closure Wake and before the hash-join commits (first use two commits later). It holds `sirius_physical_partition.{hpp,cpp}`, `landed_size_in_bytes` and all `[routing_record]` tests; the "Started Consumers and latch" commit no longer touches PARTITION. CONCAT is still identical to the base (`git diff 6a613171 prod/s6 -- src/op/sirius_physical_concat.* test/cpp/operator/test_physical_concat.cpp` is empty). Every commit builds and passes its tests: 10.3.
+
+**"A failed query leaves a join armed and nothing is logged": LEFT AS IS, documented.** A DEBUG line at teardown is not trivial and clean: `early_probe_activation` has no teardown hook (a failed query never calls `finalize_operator`), so the line would need a destructor on a class that otherwise follows the rule of zero (and then the other four special members), or a destructor on `sirius_physical_hash_join`, for one debug line. The failure itself is logged by the query, the armed object owns nothing, and the next query starts clean (round-2 review, question 4). `task-creator.md` now says that such a join logs no `[early_probe]` line.
+
+**N1 / N2 (nits): not changed.** `routing_record` keeps `input_routed()`; the record is copied once per evaluation after the pipeline finished (evaluations <= 2 in every log).
+
+**Charge against measured need, all 55 benchmark joins** (instrumented copy of the head, benchmark config, mode all_joins, second of 2 iterations; `python3 runs/s6r3/bin/charge_table.py v22`, full table `runs/s6r3/out/charge_table.md`). need(partition) = max(2 x bytes of the batch the join built on, those bytes + bytes its build task's stream kept for the hash table); per join the partition with the smallest charge - need is shown. 170 partitions; recorded rows == built rows and recorded bytes >= built bytes on every one.
+
+- **charge >= need - 1008 B on all 55 joins (170 partitions).** The charge is below the measured need on 35 joins, by 272 to 1008 bytes each, never more: that is cuDF's capacity rounding (the measured tables are 16 x rows plus up to 1008 bytes), the term the engine's constant excludes. Strictly "charge >= need" therefore does NOT hold to the byte; it holds to within 1 KiB per hash table. Making it strict needs a rounding allowance that exists nowhere in the engine; not invented here (10.5).
+- charge / need: **1.00** on 22 joins (every build of more than a few thousand rows without a STRING column, 4 B/row to 32 B/row, incl. the 7 joins the 3x rule under-counted: q3 j8, q8 j44, q9 j19, q17 j7, q20 j18, q22 j28, q22 j33, and q9 j32 with 375 M rows per partition: 9.081 vs 9.081 GiB); **1.10 to 1.29** on 16 joins whose build has STRING columns that never left the GPU (the F2 term; largest q19 j9 1.29, q7 j28 / j38 1.24, q9 j22 1.23); **below 1** only on 17 builds of 1 to 25 rows, where need is the minimum hash table (0.5 to 1 KiB in absolute terms).
+- Round 2 for comparison: 3x was 0.60 x need on the 4 B/row builds and up to 1.74 x need on wide ones.
+
+```
+| q | join | type/table | verdict | parts | rows/part | recorded B/row | charge GiB | measured need GiB | charge / need | charge - need (bytes) | need / recorded bytes |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 2 | 7 | INNER/distinct | activated open | 1 | 1 | 4.0 | 0.000 | 0.000 | 0.04 | -496 | 129.00 |
+| 2 | 15 | INNER/distinct | activated open | 1 | 5 | 25.6 | 0.000 | 0.000 | 0.42 | -360 | 4.81 |
+| 2 | 28 | INNER/distinct | activated open | 4 | 1999643 | 176.5 | 0.657 | 0.583 | 1.13 | +79985760 | 1.77 |
+| 2 | 25 | INNER/distinct | activated open | 4 | 799927 | 26.0 | 0.039 | 0.033 | 1.18 | +6399456 | 1.69 |
+| 2 | 42 | - | closed build_layout_pending ev=0 | - | - | - | - | no reading or no BUILD_PROBE table | - | - | - |
+| 3 | 8 | INNER/distinct | activated open | 4 | 30003569 | 4.0 | 0.559 | 0.559 | 1.00 | -496 | 5.00 |
+| 3 | 15 | INNER/distinct | activated open | 4 | 147060214 | 15.0 | 4.246 | 4.246 | 1.00 | -416 | 2.07 |
+| 5 | 35 | INNER/distinct | activated open | 4 | 10000000 | 8.0 | 0.224 | 0.224 | 1.00 | -512 | 3.00 |
+| 5 | 10 | INNER/distinct | activated open | 1 | 1 | 4.0 | 0.000 | 0.000 | 0.04 | -496 | 129.00 |
+| 5 | 18 | INNER/distinct | activated open | 1 | 5 | 25.6 | 0.000 | 0.000 | 0.42 | -360 | 4.81 |
+| 5 | 25 | INNER/distinct | activated open | 4 | 29997971 | 24.0 | 1.341 | 1.118 | 1.20 | +239983776 | 1.67 |
+| 5 | 32 | INNER/distinct | activated open | 4 | 45508350 | 28.0 | 2.373 | 2.034 | 1.17 | +364066856 | 1.71 |
+| 7 | 9 | INNER/distinct | activated open | 1 | 2 | 25.0 | 0.000 | 0.000 | 0.18 | -450 | 11.00 |
+| 7 | 38 | INNER/distinct | activated open | 4 | 2999334 | 21.0 | 0.117 | 0.095 | 1.24 | +23994680 | 1.62 |
+| 7 | 21 | INNER/distinct | activated open | 1 | 2 | 25.0 | 0.000 | 0.000 | 0.18 | -450 | 11.00 |
+| 7 | 28 | INNER/distinct | activated open | 4 | 800280 | 21.0 | 0.031 | 0.025 | 1.24 | +6402248 | 1.62 |
+| 7 | 35 | INNER/hash | activated open | 4 | 36464027 | 35.0 | 2.377 | 2.105 | 1.13 | +291712272 | 1.77 |
+| 8 | 6 | INNER/distinct | activated open | 1 | 25 | 19.4 | 0.000 | 0.000 | 0.77 | -283 | 2.58 |
+| 8 | 47 | INNER/distinct | activated open | 4 | 2498013 | 19.1 | 0.089 | 0.072 | 1.23 | +17685280 | 1.63 |
+| 8 | 44 | INNER/distinct | activated open | 4 | 1332415 | 4.0 | 0.025 | 0.025 | 1.00 | -272 | 5.00 |
+| 8 | 19 | INNER/distinct | activated open | 1 | 1 | 4.0 | 0.000 | 0.000 | 0.04 | -496 | 129.00 |
+| 8 | 27 | INNER/distinct | activated open | 1 | 5 | 8.0 | 0.000 | 0.000 | 0.22 | -432 | 13.80 |
+| 8 | 34 | INNER/distinct | activated open | 4 | 30002171 | 12.0 | 0.782 | 0.782 | 1.00 | -336 | 2.33 |
+| 8 | 41 | INNER/distinct | activated open | 4 | 91139462 | 22.0 | 3.735 | 3.735 | 1.00 | +0 | 2.00 |
+| 9 | 32 | INNER/distinct | activated open | 4 | 375018132 | 10.0 | 9.081 | 9.081 | 1.00 | -448 | 2.60 |
+| 9 | 9 | INNER/distinct | activated open | 1 | 25 | 19.4 | 0.000 | 0.000 | 0.77 | -283 | 2.58 |
+| 9 | 22 | INNER/distinct | activated open | 4 | 10000000 | 19.1 | 0.355 | 0.289 | 1.23 | +70794460 | 1.63 |
+| 9 | 19 | INNER/distinct | activated open | 4 | 10870459 | 4.0 | 0.202 | 0.202 | 1.00 | -336 | 5.00 |
+| 9 | 29 | INNER/hash | activated open | 4 | 43481836 | 27.1 | 2.193 | 1.869 | 1.17 | +347854744 | 1.70 |
+| 10 | 25 | INNER/distinct | activated open | 4 | 25 | 19.4 | 0.000 | 0.000 | 0.77 | -283 | 2.58 |
+| 10 | 10 | INNER/distinct | activated open | 4 | 14335168 | 12.0 | 0.374 | 0.374 | 1.00 | -512 | 2.33 |
+| 10 | 21 | INNER/distinct | activated open | 4 | 11131345 | 20.0 | 0.415 | 0.415 | 1.00 | +0 | 2.00 |
+| 11 | 7 | INNER/distinct | activated open | 1 | 1 | 4.0 | 0.000 | 0.000 | 0.04 | -496 | 129.00 |
+| 11 | 14 | INNER/distinct | activated open | 4 | 399948 | 12.0 | 0.010 | 0.010 | 1.00 | -320 | 2.33 |
+| 11 | 28 | INNER/distinct | activated open | 1 | 1 | 4.0 | 0.000 | 0.000 | 0.04 | -496 | 129.00 |
+| 11 | 35 | INNER/distinct | activated open | 4 | 399948 | 12.0 | 0.010 | 0.010 | 1.00 | -320 | 2.33 |
+| 12 | 8 | INNER/hash | activated open | 4 | 31165956 | 22.0 | 1.277 | 1.045 | 1.22 | +249328344 | 1.64 |
+| 14 | 6 | INNER/distinct | activated open | 4 | 49991711 | 32.6 | 3.036 | 2.663 | 1.14 | +399933712 | 1.75 |
+| 15 | 13 | INNER/hash | activated open | 4 | 1 | 16.0 | 0.000 | 0.000 | 0.03 | -1008 | 65.00 |
+| 15 | 19 | INNER/hash | activated open | 1 | 1 | 36.0 | 0.000 | 0.000 | 0.07 | -988 | 29.44 |
+| 16 | 11 | INNER/distinct | activated open | 2 | 29700215 | 49.7 | 2.747 | 2.304 | 1.19 | +475203520 | 1.68 |
+| 17 | 7 | INNER/distinct | activated open | 4 | 200585 | 4.0 | 0.004 | 0.004 | 1.00 | -368 | 5.00 |
+| 17 | 21 | - | closed build_layout_pending ev=0 | - | - | - | - | no reading or no BUILD_PROBE table | - | - | - |
+| 18 | 17 | INNER/distinct | activated open | 4 | 37502585 | 30.0 | 2.096 | 2.096 | 1.00 | +0 | 2.00 |
+| 18 | 14 | SEMI/filtered | activated open | 4 | 63430 | 8.0 | 0.001 | 0.001 | 1.00 | -416 | 3.00 |
+| 18 | 24 | INNER/distinct | activated open | 4 | 63430 | 44.0 | 0.005 | 0.005 | 1.10 | +507496 | 1.82 |
+| 19 | 9 | INNER/distinct | activated open | 4 | 480774 | 35.8 | 0.032 | 0.025 | 1.29 | +7692432 | 1.55 |
+| 20 | 7 | INNER/distinct | activated open | 1 | 1 | 4.0 | 0.000 | 0.000 | 0.04 | -496 | 129.00 |
+| 20 | 18 | SEMI/filtered | activated open | 3 | 2174140 | 4.0 | 0.040 | 0.040 | 1.00 | -320 | 5.00 |
+| 20 | 31 | SEMI/filtered | activated open | 4 | 347054 | 8.0 | 0.008 | 0.008 | 1.00 | -288 | 3.00 |
+| 20 | 46 | - | closed build_layout_pending ev=0 | - | - | - | - | no reading or no BUILD_PROBE table | - | - | - |
+| 21 | 7 | INNER/distinct | activated open | 1 | 1 | 4.0 | 0.000 | 0.000 | 0.04 | -496 | 129.00 |
+| 21 | 21 | INNER/distinct | activated open | 4 | 399867 | 34.0 | 0.025 | 0.022 | 1.13 | +3198944 | 1.76 |
+| 21 | 18 | INNER/distinct | activated open | 4 | 182706545 | 8.0 | 4.084 | 4.084 | 1.00 | -496 | 3.00 |
+| 21 | 33 | SEMI/filtered | activated open | 4 | 69665236 | 8.0 | 1.557 | 1.557 | 1.00 | -448 | 3.00 |
+| 21 | 42 | LEFT/hash | activated open | 4 | 17410790 | 32.0 | 1.038 | 1.038 | 1.00 | +0 | 2.00 |
+| 22 | 28 | SEMI/filtered | activated open | 2 | 19092648 | 4.0 | 0.356 | 0.356 | 1.00 | -384 | 5.00 |
+| 22 | 33 | ANTI/filtered | activated open | 4 | 47744004 | 4.0 | 0.889 | 0.889 | 1.00 | -448 | 5.00 |
+
+totals: {'iterations': 22, 'failed': 0, 'activated open': 55, 'partitions': 170, 'partitions charge < need': 92, 'joins with a reading and a built table': 55, 'joins charge < need': 35, 'closed build_layout_pending evaluations=0': 3}
+charge / need over joins: min 0.031 max 1.288
+```
+
+### 10.3 Gates on the final head cb764adc (all run in this round)
+
+**a. Per-commit build + own tests** (`runs/s6r3/bin/walk.sh`, `$R/wt-s6-split`, targets `sirius_library sirius_unittest sirius_cuda_fault_test`, release; one lock hold per build and per test run; logs `runs/s6r3/logs/walk_<n>_*.log`). Spec grows with the series: 1 `[dynamic_filter][channel_lifecycle]`; 2 + `[dynamic_filter][publication_lifecycle]`; 3 + `[closure_wake]`; 4 + `[physical_partition]`; 5-10 + `[early_probe],[physical_concat]`. Commits 1-3 were walked under the tree-identical hashes of the fold before the commit messages were stripped of trailing blank lines (24cd3549 = c87d40b3, e91620f6 = 2c311135, cf921006 = f162e66c; same trees 23762f73, 7a1cb3fe, 46a4d748).
+
+```
+1 24cd3549 build=0 test=0 [All tests passed (400 assertions in 11 test cases)] 09:36:30 | feat(dynamic-filter): read channel and session terminal state without a lock
+2 e91620f6 build=0 test=0 [All tests passed (570 assertions in 19 test cases)] 09:48:12 | test(dynamic-filter): guarantee a finalized construction site leaves its session terminal
+3 cf921006 build=0 test=0 [All tests passed (610 assertions in 25 test cases)] 09:59:03 | feat(pipeline): request operators when a pipeline finishes
+4 1110c507 build=0 test=0 [All tests passed (2927 assertions in 89 test cases)] 10:10:15 | feat(partition): record the bytes and rows a PARTITION's tasks routed
+5 08e99acd build=0 test=0 [All tests passed (18344 assertions in 129 test cases)] 10:22:53 | feat(hash-join): decide Early Probe Activation and its Memory Admission
+6 7e919a6d build=0 test=0 [All tests passed (18383 assertions in 131 test cases)] 10:34:03 | feat(hash-join): find a probe side's Started Consumers and latch one early activation
+7 4a69fad7 build=0 test=0 [All tests passed (43549 assertions in 149 test cases)] 10:48:13 | feat(hash-join): activate the probe side early, off by default
+8 a7d1a356 build=0 test=0 [All tests passed (43549 assertions in 149 test cases)] 10:59:56 | feat(hash-join): activate the probe side early for joins that publish dynamic filters
+9 26c65c57 build=0 test=0 [All tests passed (43549 assertions in 149 test cases)] 11:09:08 | feat(hash-join): activate the probe side early for every eligible BUILD_PROBE join
+10 cb764adc build=0 test=0 [All tests passed (43549 assertions in 149 test cases)] 11:19:10 | docs(hash-join): document Early Probe Activation
+```
+
+**b. Full suite** (`flock $R/machine.lock pixi run make test` in `$R/wt-s6-split` at cb764adc, rc=0, log `runs/s6r3/logs/maketest.log`):
+
+```
+shard-0        exit 0      286s  All tests passed (2376108 assertions in 822 test cases)
+shard-1        exit 0       65s  test cases:   822 |   821 passed | 1 failed as expected
+shard-2        exit 0       87s  All tests passed (4351610 assertions in 822 test cases)
+shard-3        exit 0      213s  All tests passed (36155991 assertions in 822 test cases)
+shard-4        exit 0      142s  All tests passed (5024828 assertions in 821 test cases)
+shard-5        exit 0       45s  All tests passed (126198 assertions in 821 test cases)
+shard-6        exit 0      234s  All tests passed (1143214 assertions in 821 test cases)
+shard-7        exit 0       68s  All tests passed (512855 assertions in 821 test cases)
+context        exit 0       41s  All tests passed (51 assertions in 5 test cases)
+cuda_fault     exit 0        2s  All tests passed (558 assertions in 8 test cases)
+fault_mgpu     exit 0       25s  All tests passed (26151 assertions in 18 test cases)
+multi_gpu      exit 0      145s  All tests passed (5731587 assertions in 170 test cases)
+late_mat       exit 0       19s  All tests passed (818214 assertions in 167 test cases)
+late_mat_fused exit 0        6s  All tests passed (117 assertions in 2 test cases)
+```
+
+**c. pre-commit** on the 42 files of `6a613171..prod/s6` (`runs/s6r3/logs/precommit.log`): every hook passes, except clang-format on `src/planner/sirius_plan_comparison_join.cpp`, whose two unformatted hunks (`:734`, `:901`) are the base's (#2570; round-1 item F4), not S6's one line.
+
+**d. Sanitizers** (branch `san/s6-r3` = head + the 2 san-only commits, `$R/wt-review-s6-tsan`; spec `[early_probe],[closure_wake],[dynamic_filter][channel_lifecycle],[dynamic_filter][publication_lifecycle],[physical_concat],[routing_record]`; logs `runs/s6r3/logs/{tsan,asan,lsan}_s6.log`): TSan, ASan and LSan (explicit leak check) each "All tests passed (41359 assertions in 94 test cases)". ASan 0 reports, LSan 0 reports. TSan 11 reports, none with a frame of this work: 10 inside DuckDB's bundled jemalloc (`tcache.c:382/401`, `base.c:545`), 1 in cuCascade `cuda_event_completion_poll.hpp` (`bump_ticket`), the two pre-existing families of rounds 1 and 2. The new race tests 3 more times under TSan: pass 3/3, reports 0 / 1 / 1 (jemalloc).
+
+**e. Result identity** (`python3 runs/s6r3/bin/identity.py`, `runs/s6r3/out/identity.md`): **22 / 22** TPC-H SF1000 queries give one md5 (q11 sorted) over all 9 processes per query: base binary `prod/stack3-2570-on-xfer` 6a613171 (`$R/wt-stack3`), origin/main f1595eb3 (`$R/wt-main`), and the head in modes off, all_joins (SET) and default.
+
+**f. Timing, same binary, all_joins vs off** (`$R/wt-s6` = head tree; `SET sirius_test_early_probe_activation` under `SIRIUS_ENABLE_TEST_OPTIONS=1`; config `/home/ubuntu/sirius/specific_config.yaml` unmodified, md5 30cb0741; fresh process per query, 9 iterations = 1 warm + 8 hot, first hot dropped, order per query allset, off, main, default, default, main, off, allset in one lock hold, n = 14 per arm, medians ms; 176 processes, all rc 0; `python3 runs/s6r3/bin/table.py off allset s1`):
+
+| q | off | allset | delta | % | result |
+|---|---|---|---|---|---|
+| 1 | 465.7 | 466.3 | +0.6 | +0.1 | same |
+| 2 | 154.2 | 130.7 | -23.5 | -15.2 | same |
+| 3 | 621.2 | 577.8 | -43.5 | -7.0 | same |
+| 4 | 308.3 | 308.3 | -0.0 | -0.0 | same |
+| 5 | 687.6 | 628.8 | -58.8 | -8.5 | same |
+| 6 | 377.6 | 377.8 | +0.2 | +0.0 | same |
+| 7 | 704.2 | 684.6 | -19.6 | -2.8 | same |
+| 8 | 895.2 | 849.1 | -46.1 | -5.2 | same |
+| 9 | 1420.1 | 1313.4 | -106.6 | -7.5 | same |
+| 10 | 878.1 | 871.3 | -6.7 | -0.8 | same |
+| 11 | 174.9 | 176.5 | +1.7 | +0.9 | same |
+| 12 | 687.4 | 681.4 | -6.0 | -0.9 | same |
+| 13 | 1272.0 | 1270.2 | -1.8 | -0.1 | same |
+| 14 | 686.8 | 643.1 | -43.7 | -6.4 | same |
+| 15 | 531.5 | 530.9 | -0.7 | -0.1 | same |
+| 16 | 305.0 | 281.2 | -23.7 | -7.8 | same |
+| 17 | 497.0 | 497.1 | +0.1 | +0.0 | same |
+| 18 | 1102.2 | 1016.2 | -86.0 | -7.8 | same |
+| 19 | 868.5 | 868.0 | -0.5 | -0.1 | same |
+| 20 | 770.3 | 768.1 | -2.2 | -0.3 | same |
+| 21 | 1111.3 | 1055.1 | -56.3 | -5.1 | same |
+| 22 | 381.9 | 366.1 | -15.8 | -4.1 | same |
+| sum | 14901 | 14362 | -539 | -3.62 | |
+
+**-539 ms (-3.62 %)**, no query worse (last full figure: -524 ms, -3.52 %). Activation from the INFO logs of the two all_joins processes per query (`python3 runs/s6r3/bin/g3.py s1_allset1 s1_allset2`, 18 hot windows per query set): **55 joins activated in every pass** (990 activations / 18 windows; 42 with a Publication Plan, 13 without), **0 refused, 0 held** (no join closed after waiting for its build), 3 per pass closed with `evaluations=0` (q2 j42, q17 j21, q20 j46: never waited for a build in BUILD_PROBE mode).
+
+**h. Campaign headline: origin/main f1595eb3 vs the S6 head, default settings, no test options** (same session and protocol, ABBA; `python3 runs/s6r3/bin/table.py main all s1`):
+
+| q | main | all | delta | % | result |
+|---|---|---|---|---|---|
+| 1 | 466.0 | 468.3 | +2.2 | +0.5 | same |
+| 2 | 156.6 | 128.8 | -27.8 | -17.8 | same |
+| 3 | 599.6 | 577.4 | -22.1 | -3.7 | same |
+| 4 | 322.1 | 308.8 | -13.3 | -4.1 | same |
+| 5 | 683.1 | 628.6 | -54.4 | -8.0 | same |
+| 6 | 377.9 | 377.5 | -0.4 | -0.1 | same |
+| 7 | 741.7 | 684.5 | -57.2 | -7.7 | same |
+| 8 | 897.0 | 850.3 | -46.7 | -5.2 | same |
+| 9 | 1416.4 | 1310.6 | -105.8 | -7.5 | same |
+| 10 | 917.2 | 875.0 | -42.2 | -4.6 | same |
+| 11 | 175.8 | 174.2 | -1.6 | -0.9 | same |
+| 12 | 704.2 | 681.5 | -22.6 | -3.2 | same |
+| 13 | 1274.4 | 1271.9 | -2.5 | -0.2 | same |
+| 14 | 686.1 | 651.2 | -34.9 | -5.1 | same |
+| 15 | 531.2 | 531.2 | -0.0 | -0.0 | same |
+| 16 | 303.7 | 284.3 | -19.5 | -6.4 | same |
+| 17 | 496.5 | 496.8 | +0.3 | +0.1 | same |
+| 18 | 1101.8 | 1017.8 | -84.0 | -7.6 | same |
+| 19 | 867.3 | 868.4 | +1.0 | +0.1 | same |
+| 20 | 766.1 | 767.9 | +1.8 | +0.2 | same |
+| 21 | 1428.5 | 1057.9 | -370.6 | -25.9 | same |
+| 22 | 395.5 | 366.7 | -28.8 | -7.3 | same |
+| sum | 15309 | 14380 | -929 | -6.07 | |
+
+**15309 -> 14380 ms: -929 ms (-6.07 %)**, results identical 22/22, no query worse (largest: q21 -370.6, q9 -105.8, q18 -84.0, q7 -57.2, q5 -54.4). This is the whole stack (transfer PRs, #2569, #2570, S6) against main.
+
+**g. Pressure** (TEST configs `runs/s6r/pressure/test_config_<12g|16g|20g>.yaml` only; q3, q9, q18; 5 iterations; all_joins and off back to back; `python3 runs/s6r3/bin/ptable.py p_ 12g,16g,20g 3,9,18`, `runs/s6r3/out/pressure.md`): 18 processes, all rc 0, none hung. Results all_joins == off in all 9 (config, query) pairs. The demand of a join on a given GPU is identical in 5/5 iterations everywhere (the printed third decimal differs only when a different GPU decides: hash partitions are not equal). Verdicts: 12g and 16g: every join that waited for its build is activated (q3 j8 0.559, j15 4.246 GiB, which the 3x rule refused at 12g with 6.163 against 5.842 of room; q9 j19 0.202, j22 0.355, j29 2.193; 16g q18 j14 0.001, j17 2.096, j24 0.005); q9 j32 is closed `build_layout_pending evaluations=0` at 12g/16g (not BUILD_PROBE there). 20g: q9 j32 refused in 5/5 at 9.080 against 6.323 GiB of room (its measured need is 9.081: a correct refusal). 12g q18: the GPU query fails in 5/5 iterations in BOTH arms (PARTITION runs out of memory for good, as in round 2), no `[early_probe]` line, the CPU answers, results equal.
+
+### 10.4 Docs changed in this round
+
+`memory-management.md` (formula `need(p) = bytes + max(bytes, rows x 16)`, its three steps, what the cost model leaves out, bytes = landed size, "never too lenient" removed), `operators.md` (routing record: rows and landed bytes), `task-creator.md` (a join left armed by a failed query logs no line), GLOSSARY (Build-Progress Demand is computed from routed bytes and rows), `early_probe_activation.hpp`, `sirius_physical_partition.hpp`, `data_batch_utils.hpp`. `memory-management.md` words the rounding as "measured: up to 1 KiB on a table of a few rows"; the validation above shows the same sub-KiB rounding on large tables too (a sharper sentence was not folded in, to keep the gated head).
+
+### 10.5 Open for a human decision
+
+1. **Restored key columns.** When a build key arrives in a compressed carrier, `prepare_join_keys` restores it to the hash key type and the slot keeps that column beside the hash table (up to `size_of(key type)` per row and key). Neither BUILD_PROBE selection nor this charge counts it. It occurred on none of the 55 benchmark joins. Options: (a) leave as documented (done); (b) add `rows x sum of key widths` to the charge always (sound, +20 to 33 % on builds that restore nothing); (c) add the term to the engine's BUILD_PROBE cost model and let the charge follow. Proposal: (c), outside S6.
+2. **Capacity rounding (< 1 KiB per hash table).** Strict "charge >= need" needs an allowance of 1 KiB per partition; no such number exists in the engine. Proposal: leave.
+3. **cuCascade widens STRING offsets to 64 bits on every return from host or disk** (+4 B per row and STRING column, +27 % on q9 join 22). S6 now counts it; whether the widening itself is wanted is a cuCascade question.
+4. Unchanged from round 2: Memory Admission bounds the build only and reserves nothing (round-1 F5).
+
+### 10.6 State left behind
+
+Nothing of this round is running. `$R/wt-s6`: clean at cb764adc, full build of that tree. `$R/wt-review-s6-r2`: sources restored to `review/s6-r2` + the reviewer's uncommitted lines, but its build directory now holds the instrumented round-3 head. Temporary branches: `wip/s6-r3-split`, `wip/s6-r3-folded`, `wip/s6-r3-tested-tree`, `san/s6-r3`. No push, no PR. PR text drafts: `notes/pr_descriptions/s6.md`, `notes/pr_descriptions/2570_contract_addendum.md`.
+
 ## Checkpoint log (chronological; newest last)
 
 - 2026-11-28 17:20 start. Required reading done (design in full, issues, prototype notes 6-8, recipe). Worktree
@@ -671,3 +923,4 @@ Not run for the round-2 head (another agent): per-commit build + own tests for b
 - 09:55:31 R3 gate d: san/s6-r3 (head tree + 2 san-only commits, wt-review-s6-tsan): TSan 94 cases pass, 11 reports (10 DuckDB jemalloc tcache/base, 1 cucascade bump_ticket; 0 with an S6 frame); ASan + LSan: see runs/s6r3/status.txt, logs runs/s6r3/logs/{tsan,asan,lsan}_s6.log. Walk 1-2 ok. Timing s1 q1-4 done (table.py off allset s1 / main all s1).
 - 10:27:13 R3: walk 1-5 ok (runs/s6r3/walk.status); timing s1 q1-10 done, q11-16 running (bin/session.sh s1 9 allset,off,main,all,all,main,off,allset <q..>); identity base: bin/session.sh id 2 base <q..> (q1-11 running); validation pass v22 (instrumented head in wt-review-s6-r2, bin/v22.sh v22 <q..>) q1-11 running; v15g done. Remaining: walk 7-10, s1 q17-22, id q12-22, v22 q12-22, make test (bin/maketest.sh $R/wt-s6-split), pressure (bin/pgroup.sh p_ 5 12g,16g,20g 3,9,18), docs-only refold (memory-management.md wording uncommitted in wt-s6).
 - 11:33:10 R3 gates a+b done: walk 10/10 build=0 test=0 (runs/s6r3/walk.status), make test rc in runs/s6r3/status.txt (log logs/maketest.log, wt-s6-split at head tree). Running: s1 q17-22, id q12-22, v22 q12-22. Then pressure + docs refold + notes.
+- R3 COMPLETE: final heads prod/s6 cb764adc, prod/s6-contract-2570 2c311135 on 6a613171. All gates a-h in (section 10.3). f: -539 ms (-3.62 %); h: main 15309 -> 14380 ms (-929, -6.07 %); identity 22/22; 55 activated / 0 refused / 0 held per pass. Nothing left running.
