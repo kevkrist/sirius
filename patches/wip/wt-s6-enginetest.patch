@@ -1,6 +1,6 @@
-# HEAD 8f18149106ce03c54fe7a1206f20d9e87c6ac7d1 branch 
+# HEAD a771319a336cf8c97413f841403fe9f6a02ed754 branch 
 diff --git a/cmake/sirius-test-sources.cmake b/cmake/sirius-test-sources.cmake
-index 1836133f..d684847e 100644
+index 7d308074..40fc8053 100644
 --- a/cmake/sirius-test-sources.cmake
 +++ b/cmake/sirius-test-sources.cmake
 @@ -266,6 +266,7 @@ set(TEST_SOURCES
@@ -8,12 +8,12 @@ index 1836133f..d684847e 100644
      test/cpp/operator/test_build_probe_scheduling.cpp
      test/cpp/operator/test_early_probe_activation.cpp
 +    test/cpp/operator/test_early_probe_memory_refusal.cpp
+     test/cpp/operator/test_early_probe_activation_races.cpp
      test/cpp/operator/test_build_probe_reclaim.cpp
      test/cpp/operator/test_ungrouped_aggregate_empty_input.cpp
-     test/cpp/integration/test_gpu_execution_join_empty_sides.cpp
 diff --git a/test/cpp/operator/test_early_probe_memory_refusal.cpp b/test/cpp/operator/test_early_probe_memory_refusal.cpp
 new file mode 100644
-index 00000000..dacd9565
+index 00000000..3724166a
 --- /dev/null
 +++ b/test/cpp/operator/test_early_probe_memory_refusal.cpp
 @@ -0,0 +1,220 @@
@@ -76,7 +76,7 @@ index 00000000..dacd9565
 +constexpr std::string_view refusal_log_marker = "verdict=memory_refused";
 +
 +/// A stop threshold of about one millionth of the GPU's capacity: below any resident batch.
-+constexpr double refusing_stop_fraction = 0.6; // MUTATION
++constexpr double refusing_stop_fraction = 0.000001;
 +
 +constexpr std::uint64_t build_rows = 400'000;
 +constexpr std::uint64_t probe_rows = 8'000'000;
@@ -141,8 +141,7 @@ index 00000000..dacd9565
 +
 +void set_early_probe_mode(duckdb::Connection& con, std::string_view mode)
 +{
-+  auto result =
-+    con.Query("SET sirius_test_early_probe_activation = '" + std::string{mode} + "';");
++  auto result = con.Query("SET sirius_test_early_probe_activation = '" + std::string{mode} + "';");
 +  REQUIRE(result);
 +  if (result->HasError()) { UNSCOPED_INFO(result->GetError()); }
 +  REQUIRE_FALSE(result->HasError());
@@ -196,18 +195,19 @@ index 00000000..dacd9565
 +    // The log directory must be set before the context is created.
 +    scoped_log_dir const logs(tmp / "logs", "info");
 +    scoped_mgpu_env env(yaml_path);
-+    auto con              = env.make_connection();
-+    auto const sirius_ctx = con.context->registered_state->Get<duckdb::SiriusContext>("sirius_state");
++    auto con = env.make_connection();
++    auto const sirius_ctx =
++      con.context->registered_state->Get<duckdb::SiriusContext>("sirius_state");
 +    REQUIRE(sirius_ctx != nullptr);
 +
 +    set_early_probe_mode(con, "all_joins");
 +    auto const before = sirius_ctx->get_dynamic_filter_stats_snapshot();
 +    require_gpu_matches_cpu(con, query, /*force_cpu_reference=*/true);
 +    auto const after = sirius_ctx->get_dynamic_filter_stats_snapshot();
-+    outcome          = {.activated = after.early_probe_activations - before.early_probe_activations,
-+                        .closed    = after.early_probe_activations_closed -
-+                                     before.early_probe_activations_closed,
-+                        .refusal_logged = log_dir_contains(logs.path(), refusal_log_marker)};
++    outcome          = {
++      .activated = after.early_probe_activations - before.early_probe_activations,
++      .closed    = after.early_probe_activations_closed - before.early_probe_activations_closed,
++      .refusal_logged = log_dir_contains(logs.path(), refusal_log_marker)};
 +
 +    set_early_probe_mode(con, "off");
 +    require_gpu_matches_cpu(con, query, /*force_cpu_reference=*/true);
