@@ -18,7 +18,7 @@ Make Sirius faster on TPC-H SF1000 by improving the dynamic-filter (DF) code of 
 | 1 | Transfer PR | One mechanism (`unite`) to merge + copy Bloom filters across GPUs; CPU OR across GPU pairs | Coded, reviewed, review fixes done. Structure round (owner-approved) **in progress** | `prod/xfer-main` 3acf9c06 (on upstream main f1595eb3) | −258 vs main on 10 queries (q21 −193, q7 −40, q10 −23) |
 | 2 | PR 2569 | Construction at PARTITION + shadow rule | Shadow rule **pushed upstream** (head 08963d79). Rebased over transfer PR, every commit builds | `prod/stack2-2569-on-xfer` 319fa51d | shadow rule −343 alone |
 | 3 | PR 2570 | Switch to PARTITION-site construction | Shadow rule **pushed upstream** (head 317e0cfc). Rebased over transfer PR, every commit builds. Gets 2 extra contract commits from S6 | `prod/stack2-2570-on-xfer` 3de4ff90, `prod/s6-contract-2570` | stack with vs without transfer: −194 (17 DF queries) |
-| 4 | S6 (upstream issue 1825) | Start probe-side scans as soon as the build side is closed and filters are final ("Early Probe Activation") | Coded, reviewed (no serious finding), review fixes done, rebased on `stack2`, all gates green. Round 2 on memory estimate **in progress** | `prod/s6` 61ba7deb on `prod/s6-contract-2570` c110a38d (pre-review: `prod/s6-pre-review` b25915b4) | −524 (−3.5%) on/off in same binary, 22 queries, no query slower |
+| 4 | S6 (upstream issue 1825) | Start probe-side scans as soon as the build side is closed and filters are final ("Early Probe Activation") | Coded, reviewed (no serious finding), review fixes done, rebased on `stack2`, all gates green. Round 2 on memory estimate **in progress** | `prod/s6` f8be56a3 (round 1: `prod/s6-round1` 61ba7deb) on `prod/s6-contract-2570` c110a38d (pre-review: `prod/s6-pre-review` b25915b4) | −524 (−3.5%) on/off in same binary, 22 queries, no query slower |
 
 Reference totals (ms per pass): DF off 16,627 · base 15,225 · old stack tip ≈ 15,310 · S6 base 14,881 → 14,335 with S6.
 
@@ -32,7 +32,7 @@ Full decision log: `dfperf/notes:notes/OPPORTUNITIES.md` (top).
 
 ## In progress
 
-- **S6 round 2**: reproduce and fix unstable / zero memory estimate on the final head; make log line checkable. Round 1 (review fixes: held batches counted, race tests adopted, sanitizers clean, full `make test` green) is done → `notes/IMPL_S6_PR.md` sec 6-8.
+- **S6 round 2** (memory estimate): causes found (double count during CONCAT claim; failed query looked like empty build). New rule: build bytes recorded at deposit, demand = 3× routed bytes per GPU, no lock-taking read. Estimates now identical run to run. Coded at f8be56a3 → `notes/IMPL_S6_PR.md` sec 9, `notes/R2_HANDOFF.md`. **Under review**; gates (timing, full tests) pending, to run after rebase onto `stack3`.
 - **S6 memory check is not sound yet** (reviewer side-check, `notes/REVIEW_S6_PR_agentB.md`): same query + same memory gives different demand estimates run to run (~2x) so the verdict flips; one build charged 0 bytes; log line can't prove the rule. No wrong result, no hang, no slowdown beyond noise under pressure (TEST configs). Root cause open → next fix round after the current one.
 
 ## Results: hybrid one-shot (closed measurement)
@@ -97,5 +97,6 @@ Raw run tables: `dfperf/notes:runs/`.
 - 2026-11-29: S6 memory side-check back: estimate unstable, needs another round. Leak/race side-check clean.
 - 2026-11-29: hybrid one-shot measured: tie without eager, slower with eager → recommend PARTITION-site only.
 - 2026-11-29: S6 review round 1 resolved (61ba7deb): −524 ms, all gates green; round 2 (memory estimate) started.
+- 2026-11-29: S6 round 2 coded (f8be56a3), review started.
 - 2026-11-29: owner approved all recommendations; transfer PR structure round started.
 - 2026-11-29: index created. Transfer PR review fixes done; stack rebuilt (`stack2`); S6 reviewed, fixes running; hybrid measurement running.

@@ -459,6 +459,119 @@ What the data supports, and what it does not:
 - Pressure behaviour of `all_joins` with concurrent queries was not measured (section 7).
 - Leftover local branches / worktrees that can be deleted: `wip/s6-final-tree`, `wip/s6-tests` (`$R/wt-s6-tests`), `san/s6` (`$R/wt-review-s6-tsan`), `$R/wt-s6-enginetest`, `split/s6`.
 
+## 9. Round 2: memory reading (2026-11-29; answers findings 1-3 of REVIEW_S6_PR_agentB.md)
+
+Status: source, tests, docs, history fold and the TEST-config stability runs are done. **Gates: pending** (see 9.8).
+
+### 9.1 New heads
+
+| Branch | Round 1 (kept as `<branch>-round1`) | Round 2 |
+|---|---|---|
+| `prod/s6` | 61ba7deb | f8be56a3 |
+| `prod/s6-contract-2570` | c110a38d | c110a38d (unchanged: commits 1-3 of the series are byte-identical) |
+
+Series on 3de4ff90: 97350d6c, c110a38d, ccf72229 (kept), then 710c40e4 (c4), bfd90a56 (c5), 3e1a4256 (c6), 8e53222e (c7), 5c779541 (c8), f8be56a3 (c9). Author and committer of every commit = Kevin Kristensen <kkristensen@nvidia.com>, no trailer, nothing pushed. The tested working tree is kept as `wip/s6-r2-tested-tree` (tree 2e356036); `git diff wip/s6-r2-tested-tree prod/s6` is empty. `src/op/sirius_physical_concat.{hpp,cpp}` and `test/cpp/operator/test_physical_concat.cpp` have no diff against 3de4ff90. Messages of c4, c5 and c9 were reworded (they named `charge_build_batch`, the CONCAT's claimed bytes and the repeated reading). The PARTITION routing record and its tests live in c5, the commit that first reads it.
+
+### 9.2 Cause of finding 1 (demand of one join varies, 12g q3 join 15: 5.897 admitted vs 11.872 / 11.793 refused) -- MEASURED
+
+Reproduced on round-1 head 61ba7deb + a debug patch (`runs/s6m/out/debug_patch_round2.diff`, logs `runs/s6m/dbg12g_allset/`): 4 of 5 iterations differ.
+
+- Not the layout: always 4 partitions, placement [0->0, 1->1, 2->2, 3->3].
+- Every reading saw the same repository: 16 batches, 8.218 GiB, all GPU-resident, gone=0 locked=0 nodata=0.
+- In the readings that came out twice as high, `claimed_input_bytes` additionally reported 2.054 GiB = the whole group of partition 0. The build CONCAT was inside its claim: bytes already recorded, batches not yet popped. The reading listed the repository first and then blocked on the CONCAT's mutex until the claim was over, so that group was charged in both places (2x as resident in the repository + 3x as claimed). 11.872 - 3 x 2.054 = 5.71 = the single count.
+- The smaller spread (5.36 .. 5.90) was residency: a batch resident on another GPU than its partition's was charged a landing, one resident on its own GPU was not.
+
+So the round-1 demand depended on the moment of the reading (double count) and on where idle batches happened to sit (residency).
+
+### 9.3 Cause of finding 2 (12g q18 join 17 activated with demand 0.000, 5/5) -- MEASURED
+
+Not a skipped batch: gone=0 locked=0 nodata=0, repository empty, nothing claimed by the CONCAT, used=0.000 on all 4 GPUs. The GPU query had already failed: `task 101 (original task 1) exceeded 100 retries at operator index 0 -- terminating query: OOM at operator PARTITION` and `Error executing query` are logged in the same millisecond as each activation line (5 errors, 5 activations), and no PARTITION sink ran in the whole log (0 debug sink lines; q3 has 305). The failed task still counts as completed, so the build PARTITION's pipeline is marked finished with nothing routed. `is_pipeline_finished()` was read as Build Layout Completion, the build looked empty, the demand was 0. (The 17 s runtime is the CPU fallback.)
+
+Consequence: Build Layout Completion has to mean "the build PARTITION routed every input it claimed", not "its pipeline finished".
+
+### 9.4 The rule now, in plain words
+
+- The build PARTITION keeps a **routing record** (`sirius_physical_partition::routing_record`, guarded by its own mutex): how many inputs its tasks claimed, how many of them have their whole output deposited, and the decoded bytes deposited into each partition. The bytes are added in `sink` before the batches are pushed downstream, the "routed" count after all pushes.
+- **Build Layout Completion** = the build PARTITION's pipeline has finished AND claimed inputs == routed inputs. A pipeline that finished because the query failed stays `build_layout_pending` for good.
+- **Build-Progress Demand of GPU g** = 3 x the bytes routed to the partitions placed on g (1 landing + 2 copies: concatenated output, hash table with working set); an unpinned partition is charged to every GPU.
+- **Residency is not read.** A build batch waiting for its CONCAT is idle repository data, the first thing the downgrade executor spills, so where it sits at the reading is not a fact the build can rely on. Bytes that are on the GPU are also in `used`, so the rule over-counts by at most the build bytes that GPU holds at the reading; it never under-counts.
+- **One reading per join**, at the first request that finds every other condition true. It reads no batch, no repository and no CONCAT state, so what happened to a batch after its deposit (claimed by the CONCAT, moved to host memory, locked by a writer) cannot change it. A refusal is final. The "writer holds a batch -> repeat" path, `claimed_input_bytes` and the CONCAT `pull_plan` change are gone (CONCAT back to base).
+- A routed batch whose size cannot be read is recorded as the largest size (saturating), which no GPU admits.
+
+Why claims == sinks on a healthy query (by reading the code, and MEASURED in 9.7): PARTITION is always its own single-operator pipeline (`sirius_physical_partition::build_pipelines`); the task creator calls `get_next_task_input_data` once per task and gets null when there is no batch; `execute` never returns null, so every task that completes calls `sink` exactly once; OOM retries reuse the claimed input.
+
+### 9.5 Finding 3 (log line mixed two GPUs) -- fixed
+
+The line printed the largest demand of any GPU next to the smallest headroom of any GPU, clamped at 0, so the two numbers could belong to different GPUs and did not show the rule. Now: `... pending_channels=N gpu=<id> demand_gib=X headroom_gib=Y`, the reading on the deciding GPU (`deciding_gpu`: the one with the least `stop - used - demand`, first of equals). `headroom_gib` = `stop - used` of that GPU, signed. The join was admitted exactly when `demand_gib <= headroom_gib` on that line. `gpu=-1` and zeros when Memory Admission was never read or the query has no GPU.
+
+### 9.6 Changes relative to the handoff's uncompiled draft, and tests
+
+Source changes to the draft (design unchanged):
+- `bind_early_probe`: designator order (compile error).
+- `sink`: a null batch pointer is now recorded as the largest size like a batch without data (the draft counted it as 0); the comment no longer claims that no other thread can hold the batch.
+- `early_probe_activation`: `deciding_reading` moved out of `measurement` (one documentation form per struct), default `gpu_id = -1`.
+- Found while testing: cuCascade refuses a batch without data (`data_batch::make` / `set_data` throw) and a repository refuses a null batch. An "unsized routed batch" therefore cannot be deposited at all: `sink` records the saturated bytes, the push throws, and the input stays unrouted. The saturation path is kept as a guard and is pinned at the PARTITION level only.
+
+Tests (S6 selection + `[physical_partition]`, on the tested tree: **43015 assertions in 144 test cases, all passed**, `runs/s6m/logs/r2_tests2.log`; runner `runs/s6m/bin/s6tests.sh`):
+- `test_early_probe_activation.cpp`
+  - `charge_build_bytes ...`: pinned, sums, unpinned, GPU outside the query, zero bytes, saturation.
+  - `deciding_gpu ...`: least room, moved by demand, first of equals, GPUs over their demand, GPU above its threshold, no GPU, and "admitted exactly when the deciding GPU can hold its demand" against `admits_build_progress`.
+  - `Memory Admission sets aside three times the bytes the build PARTITION routed` (build data goes through the real `sirius_physical_partition::sink`): the verdict turns at exactly 3 x bytes (admits) / 3 x bytes - 1 (refuses) in each of four states of the batch: waiting in the repository, claimed by the build CONCAT, moved to host memory, held by a writer (pin: determinism); two batches add up; an output that could not be deposited, and a finished pipeline with a claimed input that was never routed, stay `build_layout_pending` and are not activated (pin: never zero by accident; the second is the failed query of finding 2); a build that claimed and routed nothing is admitted with room 0 (the legitimate empty build); a refusal is final; without a GPU.
+  - `the [early_probe] line reports the Memory Admission reading of the deciding GPU`: refusal, activation, negative headroom, `gpu=-1` when never read.
+- `test_physical_partition.cpp`, tag `[routing_record]`: hash layout records each destination's decoded bytes, unchanged after the consumer claims the batches and after a batch moves to host; broadcast and one-partition layouts record the batch under every destination; a claim without sink leaves `input_routed()` false, an undepositable output is not recorded; a batch that cannot be sized saturates its destination and leaves its input unrouted.
+- Engine-level `test_early_probe_memory_refusal.cpp` (real query refused / activated) passes unchanged.
+
+Docs: `memory-management.md` (formula, source of the bytes, residency, failed query, log line), `task-creator.md` (condition table, locks, log line), `operators.md` (PARTITION routing record), `GLOSSARY.md` (Build-Progress Demand).
+
+### 9.7 Stability on the TEST configs (not benchmark numbers) -- MEASURED
+
+Binary: full build of prod/s6 f8be56a3 + the temporary uncommitted logging patch `runs/s6m/out/debug_patch_r2_stability.diff` (two read-only `[early_probe_dbg]` lines). all_joins arm, 5 iterations per process, 9 processes rc=0. Full table with every field: `runs/s6m/out/stability.md` (script `runs/s6m/bin/stab_table.py`). Cell = verdict (A activated / C closed), deciding GPU, `demand_gib/headroom_gib`. "routed" = total GiB in the routing record (claimed/routed inputs).
+
+| cfg | q | join | routed GiB (claimed/routed) | stable | iter 1 | iter 2 | iter 3 | iter 4 | iter 5 |
+|---|---|---|---|---|---|---|---|---|---|
+| 12g | 3 | 8 | 0.447 (1/1) | yes | A g0 0.335/6.538 | A g1 0.335/6.538 | A g2 0.335/6.538 | A g3 0.335/6.538 | A g0 0.335/6.538 |
+| 12g | 3 | 15 | 8.218 (4/4) | yes | C g3 6.163/5.842 | C g0 6.163/5.842 | C g1 6.163/5.842 | C g2 6.163/5.842 | C g3 6.163/5.842 |
+| 12g | 9 | 9 | 0.000 (1/1) | yes | A g2 0.000/2.980 | A g2 0.000/2.980 | A g2 0.000/2.980 | A g2 0.000/2.980 | A g2 0.000/2.980 |
+| 12g | 9 | 19 | 0.162 (3/3) | yes | A g1 0.121/2.819 | A g2 0.121/2.818 | A g0 0.121/2.819 | A g0 0.121/2.818 | A g0 0.121/2.819 |
+| 12g | 9 | 22 | 0.562 (1/1) | yes | A g2 0.421/2.840 | A g2 0.421/2.980 | A g0 0.421/2.840 | A g1 0.421/2.840 | A g0 0.421/2.840 |
+| 12g | 9 | 29 | 3.739 (4/4) | yes | C g1 2.804/2.718 | C g2 2.804/2.717 | A g3 2.804/3.649 | C g0 2.804/2.718 | A g3 2.804/3.649 |
+| 12g | 9 | 32 | 13.970 (5/5) | yes | C build_layout_pending ev=0 | C build_layout_pending ev=0 | C build_layout_pending ev=0 | C build_layout_pending ev=0 | C build_layout_pending ev=0 |
+| 12g | 18 | 17 | 0 (1/0) | yes | held pending, no line | held pending, no line | held pending, no line | held pending, no line | held pending, no line |
+| 16g | 3 | 8 | 0.447 (1/1) | yes | A g0 0.335/8.773 | A g1 0.335/8.773 | A g2 0.335/8.773 | A g0 0.335/8.773 | A g1 0.335/8.773 |
+| 16g | 3 | 15 | 8.218 (4/4) | yes | A g3 6.163/8.077 | A g0 6.163/8.077 | A g1 6.163/8.077 | A g3 6.163/8.077 | A g0 6.163/8.077 |
+| 16g | 9 | 9 | 0.000 (1/1) | yes | A g2 0.000/5.215 | A g2 0.000/5.215 | A g2 0.000/5.215 | A g2 0.000/5.215 | A g2 0.000/5.215 |
+| 16g | 9 | 19 | 0.162 (3/3) | yes | A g1 0.121/5.054 | A g2 0.121/5.053 | A g1 0.121/5.054 | A g2 0.121/5.053 | A g1 0.121/5.054 |
+| 16g | 9 | 22 | 0.562 (1/1) | yes | A g2 0.421/5.075 | A g2 0.421/5.215 | A g2 0.421/5.075 | A g2 0.421/5.215 | A g2 0.421/5.075 |
+| 16g | 9 | 29 | 3.739 (4/4) | yes | A g1 2.804/4.953 | A g2 2.804/4.953 | A g1 2.804/4.953 | A g2 2.804/4.953 | A g1 2.804/4.953 |
+| 16g | 9 | 32 | 13.970 (5/5) | yes | C build_layout_pending ev=0 | C build_layout_pending ev=0 | C build_layout_pending ev=0 | C build_layout_pending ev=0 | C build_layout_pending ev=0 |
+| 16g | 18 | 14 | 0.002 (36/36) | yes | A g1 0.001/8.939 | A g3 0.001/8.939 | A g0 0.001/8.939 | A g2 0.001/8.939 | A g3 0.001/8.939 |
+| 16g | 18 | 17 | 4.191 (1/1) | yes | A g0 3.143/4.750 | A g0 3.143/4.750 | A g3 3.143/4.750 | A g1 3.143/4.750 | A g0 3.143/4.750 |
+| 16g | 18 | 24 | 0.009 (4/4) | yes | A g0 0.007/8.936 | A g0 0.007/8.936 | A g0 0.007/8.936 | A g0 0.007/8.936 | A g0 0.007/8.936 |
+| 20g | 3 | 8 | 0.447 (1/1) | yes | A g0 0.335/11.008 | A g1 0.335/11.008 | A g2 0.335/11.008 | A g3 0.335/11.008 | A g0 0.335/11.008 |
+| 20g | 3 | 15 | 8.218 (4/4) | yes | A g3 6.163/10.313 | A g0 6.163/10.313 | A g1 6.163/10.313 | A g2 6.163/10.313 | A g3 6.163/10.313 |
+| 20g | 9 | 9 | 0.000 (1/1) | yes | A g1 0.000/7.683 | A g1 0.000/7.683 | A g1 0.000/7.683 | A g1 0.000/7.683 | A g1 0.000/7.683 |
+| 20g | 9 | 19 | 0.162 (3/3) | yes | A g1 0.121/7.521 | A g3 0.121/7.521 | A g0 0.121/7.522 | A g2 0.121/7.522 | A g3 0.121/7.521 |
+| 20g | 9 | 22 | 0.562 (1/1) | yes | A g2 0.421/7.543 | A g0 0.421/7.543 | A g1 0.421/7.543 | A g3 0.421/7.543 | A g0 0.421/7.543 |
+| 20g | 9 | 29 | 3.739 (4/4) | yes | A g1 2.804/7.421 | A g3 2.804/7.421 | A g0 2.804/7.421 | A g2 2.804/7.421 | A g3 2.804/7.421 |
+| 20g | 9 | 32 | 13.970 (5/5) | yes | C g0 10.477/6.323 | C g2 10.477/6.323 | C g3 10.478/6.323 | C g1 10.478/6.323 | C g2 10.477/6.323 |
+| 20g | 18 | 14 | 0.002 (36/36) | yes | A g0 0.001/11.174 | A g3 0.001/11.174 | A g1 0.001/11.174 | A g1 0.001/11.174 | A g1 0.001/11.174 |
+| 20g | 18 | 17 | 4.191 (1/1) | yes | A g0 3.143/6.985 | A g3 3.143/6.985 | A g3 3.143/6.985 | A g3 3.143/6.985 | A g3 3.143/6.985 |
+| 20g | 18 | 24 | 0.009 (4/4) | yes | A g0 0.007/11.171 | A g0 0.007/11.171 | A g0 0.007/11.171 | A g0 0.007/11.171 | A g0 0.007/11.171 |
+
+What the table shows:
+- **Demand is stable.** For every join the demand of a given GPU is byte-identical in all 5 iterations (raw bytes from the debug line), and the routed total is identical. 12g q3 join 15: 6.163 in 5/5 (round 1: 5.897 .. 11.872). The printed number of q18 join 17 (3.143) and 20g q9 join 32 (10.477 / 10.478) moves in the 4th digit when a different GPU decides: hash partitions are not exactly equal (join 32: 11,249,315,280 .. 11,250,543,960 bytes on GPUs 2 .. 1), and the same GPU always shows the same bytes. Not a defect of the rule.
+- **Config-independent where the build is the same**: q3 join 15 = 6,617,709,630 bytes at 12g, 16g and 20g; q9 join 29 = 3,010,639,326 at all three; q18 join 17 equal per GPU at 16g and 20g. q9 join 32 has 15 partitions at 12g/16g (not BUILD_PROBE, never evaluated, `ev=0`) and 4 at 20g; its routed total is 15,000,000,000 everywhere.
+- **Verdicts follow usage, as intended**: 12g q9 join 29 is refused 3/5 and admitted 2/5 with the same demand 2.804, because the deciding GPU's headroom is 2.718 or 3.649. Every line satisfies "admitted iff demand <= headroom".
+- **12g q18** (GPU query fails 5/5 with `OOM at operator PARTITION`): join 17 is evaluated after its pipeline finished, finds claimed=1 routed=0, stays `build_layout_pending` and is **not activated** (round 1: activated with demand 0.000, 5/5). Deviation from the expectation in the handoff: there is **no** `closed verdict=build_layout_pending` line, because the operators of a failed query are never finalized, so the join never leaves the armed state and nothing is logged. Evidence is the temporary debug line (10 lines `join 17 pipeline finished but claimed=1 routed=0`). Not changed: logging at teardown would be a new mechanism.
+- **No activation with demand 0 for a build that routed bytes**: checked on raw bytes for every activation, none. q9 join 9 prints `demand_gib=0.000` because its build is 1,940 bytes (demand 1,455 bytes).
+- claimed inputs == routed inputs on every healthy query (36/36, 5/5, 4/4, ...): the stricter Build Layout Completion held back no join of a healthy query here; the only join it held is the failed 12g q18.
+
+Confirmation on the committed tree (clean full build of f8be56a3, `r2_fullbuild_clean` rc=0, no debug lines; `runs/s6m/r2_12g_allset/`): 12g q3 join 8 = 0.335 and join 15 = 6.163 refused in 5/5, identical to the debug pass; 12g q18 fails 5/5 and logs no `[early_probe]` line (no activation). 16g and 20g were not repeated on the clean binary.
+
+### 9.8 Gates: pending
+
+Not run for the round-2 head (another agent): per-commit build + own tests for both branches, full `pixi run make test`, pre-commit on the S6 files (only the clang-format hook was run on the changed files), TSan + ASan on the S6 test sets, identity 22/22 against the base binary, timing all_joins vs off (last figure: -524 ms). For c4, c5 and c6 only the touched translation units were checked with `-fsyntax-only` (`runs/s6m/logs/r2_syntax_*.log`).
+
 ## Checkpoint log (chronological; newest last)
 
 - 2026-11-28 17:20 start. Required reading done (design in full, issues, prototype notes 6-8, recipe). Worktree
@@ -551,3 +664,4 @@ What the data supports, and what it does not:
 - 05:31:07 R2 step 3+4: docs done; FOLDED (runs/s6m/bin/fold.py = s6v fold.py + keep-unchanged-commits, cfg runs/s6m/fold.json, messages runs/s6m/msg, overrides runs/s6m/ovr): prod/s6 = f8be56a3 (9 commits on 3de4ff90; C2/C1/c3 kept byte-identical, c4-c9 rewritten), prod/s6-contract-2570 = c110a38d unchanged. Tested tree kept as wip/s6-r2-tested-tree (tree 2e356036), git diff to new head empty; CONCAT files no diff vs 3de4ff90. c4/c5/c6 touched TUs pass -fsyntax-only (runs/s6m/logs/r2_syntax_*.log); per-commit build walk NOT done (step 6).
 - 05:46:24 R2 step 5 in progress: debug pass (temp patch runs/s6m/out/debug_patch_r2_stability.diff applied UNCOMMITTED in wt-s6, full build r2_fullbuild_dbg2 rc=0) running as 'pgroup.sh r2e_ 5 12g,16g,20g 3,9,18' (waits on the machine lock behind other sessions). First 12g pass (r2d_): q3 j15 demand 6.163 in 5/5 (was 5.897..11.872), q9 all joins same demand in 5/5, 12g q18 fails 5/5 and logs NO [early_probe] line (not activated). Then: git checkout src/op/early_probe_activation.cpp, full build, final pass prefix r2_, table: python3 runs/s6m/bin/stab_table.py r2_ 12g,16g,20g 3,9,18 > runs/s6m/out/stability.md. Notes section draft: tmp/r2/notes_section.md (insert before the checkpoint log).
 - 06:40:10 R2 step 5: debug pass done (r2e_, 9 runs rc=0), table runs/s6m/out/stability.md. Demand per (join, GPU) identical in all iterations and configs; printed demand of q18 j17 / 20g q9 j32 differs in the 4th digit only because a different GPU decides (hash partitions are not equal). 12g q18: 5/5 failed, join 17 held at build_layout_pending (claimed=1 routed=0), no [early_probe] line, not activated. Patch reverted; next: clean full build + confirmation runs prefix r2_ (12g q3, 12g q18).
+- 06:54:05 R2 steps 1-5 + notes draft DONE (section 9 inserted before this log). prod/s6 = f8be56a3, prod/s6-contract-2570 = c110a38d. wt-s6: clean tree at f8be56a3, full build r2_fullbuild_clean rc=0 (binary = head, debug patch reverted). Clean confirmation r2_ (12g q3, q18) matches the debug pass. Remaining: step 6 gates (other agent), then fill section 9.8. Nothing of this agent left running.

@@ -46,3 +46,22 @@ A = activated, C = closed; ev = evaluations; gpu/dem/head = deciding GPU id, its
 - joins whose demand on one GPU, or whose routed total, differs between iterations of one config: none
 - activations with demand 0 bytes although the build PARTITION routed bytes (debug line, raw bytes): none
 - joins held at build_layout_pending by a finished pipeline with an unrouted claim (debug line): ['12g q18 j17']
+
+## Reading the table
+
+- The demand is per GPU. Where the printed demand of one join moves in the 4th digit (q18 join 17, 20g q9 join 32), a different GPU decided; the same GPU always shows byte-identical demand (debug line), because hash partitions are not exactly equal.
+- 12g q18: the GPU query fails; join 17 is held at build_layout_pending (claimed=1 routed=0) and logs no [early_probe] line, since a failed query never finalizes its operators.
+
+## Confirmation on the committed tree (no debug patch)
+
+Confirmation on the committed tree (clean full build of f8be56a3, `r2_fullbuild_clean` rc=0, no debug lines; `runs/s6m/r2_12g_allset/`): 12g q3 join 8 = 0.335 and join 15 = 6.163 refused in 5/5, identical to the debug pass; 12g q18 fails 5/5 and logs no `[early_probe]` line (no activation). 16g and 20g were not repeated on the clean binary.
+
+| cfg | q | join | same demand whenever the same GPU decides, same routed total | iter 1 | iter 2 | iter 3 | iter 4 |
+|---|---|---|---|---|---|---|---|
+| 12g | 3 | 8 | yes | A open ev=1 gpu=0 dem=0.335 head=6.538 | A open ev=1 gpu=1 dem=0.335 head=6.538 | A open ev=1 gpu=2 dem=0.335 head=6.538 | A open ev=1 gpu=3 dem=0.335 head=6.538 | A open ev=1 gpu=0 dem=0.335 head=6.538 |
+| 12g | 3 | 15 | yes | C memory_refused ev=1 gpu=3 dem=6.163 head=5.842 | C memory_refused ev=1 gpu=0 dem=6.163 head=5.842 | C memory_refused ev=1 gpu=1 dem=6.163 head=5.842 | C memory_refused ev=1 gpu=2 dem=6.163 head=5.842 | C memory_refused ev=1 gpu=3 dem=6.163 head=5.842 |
+
+A = activated, C = closed; ev = evaluations; gpu/dem/head = deciding GPU id, its demand_gib, its headroom_gib (signed); gpu=-1 = Memory Admission never read (ev=0: the join never waited for a build in BUILD_PROBE mode).
+- 12g q3: 5 iterations, failed GPU queries per iteration [0, 0, 0, 0, 0], [early_probe] lines per iteration [2, 2, 2, 2, 2] (tpch_20261129_064705_default_gpu_iter5_q3)
+- 12g q18: 5 iterations, failed GPU queries per iteration [1, 1, 1, 1, 1], [early_probe] lines per iteration [0, 0, 0, 0, 0] (tpch_20261129_065203_default_gpu_iter5_q18)
+- joins whose demand on one GPU, or whose routed total, differs between iterations of one config: none
