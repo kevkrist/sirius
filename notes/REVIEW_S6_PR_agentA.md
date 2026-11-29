@@ -28,3 +28,9 @@ Build: `$R/runs/s6r/bin/sbuild.sh clang-tsan|clang-asan` (flock machine.lock, BU
 - agentA build clang-asan rc=0 23:55:40 head=5634c746 log=/opt/dlami/nvme/dfperf/runs/s6r/logs/build_clang-asan.log
 - agentA run lsan '[review_s6_leak_control]' rc=1 23:57:32 log=/opt/dlami/nvme/dfperf/runs/s6r/logs/lsan_control.log reports=1
 - agentA run lsan '[early_probe],[closure_wake],[dynamic_filter][channel_lifecycle],[dynamic_filter][publication_lifecycle],[review_s6]' rc=0 23:58:28 log=/opt/dlami/nvme/dfperf/runs/s6r/logs/lsan_all_s6.log reports=0
+- agentA run tsan '[integration][gpu_execution][join],[integration][gpu_execution][semijoin]' rc=0 00:35:50 log=/opt/dlami/nvme/dfperf/runs/s6r/logs/tsan_integration_join.log reports=67
+## Result (agent A, final)
+- Sanitizer builds: clang-tsan + clang-asan DONE (review-only workarounds: include order, LD_LIBRARY_PATH, lsan check before quick_exit). Branch review/s6-tsan @ 09af3e90.
+- TSan [review_s6] 10 cases pass, 1 report (duckdb jemalloc, unrelated). TSan existing S6 34 cases pass, 0 reports. ASan 44 cases pass, 0 reports. LSan (control proves detection works) 44 cases, 0 leaks.
+- TSan end-to-end [integration][gpu_execution][join],[..][semijoin]: 187 cases pass, 67 reports, 0 with an S6 frame (duckdb CPU join Store<bool>, jemalloc, cucascade bump_ticket).
+- No S6 race/lifetime defect reproduced. Characterized: non-std exception from schedule escapes update_pipeline_status (std::exception-only catch, sirius_pipeline.cpp:340-352).
