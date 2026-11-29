@@ -67,3 +67,11 @@
 - MUT b_noworkers: unit rc=0 () fault rc=0 () failing files: none
 - mutation runs done
 - MUT2 GPUs=0,1 b_nocross: unit rc=42 [test cases:  138 |  130 passed | 8 failed] fault rc=42 [test cases:   27 |   25 passed | 2 failed] skipped=15 failing: test_dynamic_filter_accumulation.cpp x3; test_dynamic_filter_accumulation_fault.cpp x3; test_dynamic_filter_union_transfer.cpp x3; test_in_task_publication.cpp x2; 
+- MUT2 GPUs=0,1 nofan: unit rc=0 [All tests passed (11966 assertions in 138 test cases)] fault rc=0 [All tests passed (1865 assertions in 27 test cases)] skipped=15 failing: none
+- MUT2 GPUs=0,1 nocross1: unit rc=42 [test cases:  138 |  131 passed |  7 failed] fault rc=42 [test cases:   27 |   26 passed | 1 failed] skipped=15 failing: dynamic_filter_accumulation_test_utils.hpp x5; test_dynamic_filter_unite.cpp x68; 
+- MUT2 GPUs=0,1 pub_nodeg: unit rc=42 [test cases:   138 |   136 passed | 2 failed] fault rc=0 [All tests passed (1860 assertions in 27 test cases)] skipped=15 failing: test_dynamic_filter_accumulation.cpp x1; test_in_task_publication.cpp x1; 
+- MUT2 GPUs=0 none: unit rc=0 [All tests passed (4940 assertions in 138 test cases)] fault rc=0 [test cases:  27 |  20 passed | 7 skipped] skipped=45 failing: none
+- MUT2 GPUs=0 b_nodeg: unit rc=0 [All tests passed (4940 assertions in 138 test cases)] fault rc=0 [test cases:  27 |  20 passed | 7 skipped] skipped=45 failing: none
+- MUT2 GPUs=0 nodeg_split: unit rc=0 [All tests passed (4943 assertions in 138 test cases)] fault rc=0 [test cases:  27 |  20 passed | 7 skipped] skipped=45 failing: none
+- MUT2 GPUs=0 ignore_islands: unit rc=0 [All tests passed (4940 assertions in 138 test cases)] fault rc=0 [test cases:  27 |  20 passed | 7 skipped] skipped=45 failing: none
+- mut2 runs done

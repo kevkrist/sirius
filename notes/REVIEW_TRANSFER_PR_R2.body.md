@@ -8,7 +8,7 @@ Binaries: `wt-xfer` (e7c52e04), `wt-main`, `wt-stack3` (6a613171) reused read-on
 Independence: one reviewer for experiments; two read-only subagents (S1: assertion-by-assertion test comparison, stale names, interface width; S2: stack2 vs stack3, PR drafts against the code).
 Their consequential claims that this report relies on were re-checked where marked "verified".
 
-**Decision: ready to open as three draft PRs after the text fixes F1 and the two small test fixes T1 / T2. No correctness, race, lifetime or leak defect found; the measured gain is reproduced.
+**Decision: ready to open as three draft PRs after the text fixes F1 (descriptions + one commit body). No correctness, race, lifetime or leak defect found; the measured gain is reproduced.
 Human decision wanted on D1 (drop the `helper_cpus` parameter or keep it) and D2 (representation of `bloom_crossed_host` in the stack).** Nothing here authorizes a merge.
 
 ## Ranked issues
@@ -16,14 +16,14 @@ Human decision wanted on D1 (drop the `helper_cpus` parameter or keep it) and D2
 | Rank | ID / title | Priority | Category | Group | Reachability | Evidence | Impact |
 |---|---|---|---|---|---|---|---|
 | 1 | F1 PR descriptions and one commit body state things the code does not do | P2 | documentation | production | default | static (verified) | A reviewer of PR 1-3 is told wrong facts (process-wide state, what main did, sizes) |
-| 2 | T1 Degraded-flag and wiring coverage depends on this machine's topology | P2 | test-rigor | tests | supported-nondefault (CI with 1 GPU / full peer access) | reproduced (mutation runs) + static | See table "Mutation runs": what survives on which machine |
+| 2 | T1 Three small coverage holes: helper hand-over not asserted, one check skipped on all-peer machines, nothing runs on one GPU | P3 | test-rigor | tests | supported-nondefault | reproduced (mutation runs) | 1 of 17 mutations survives here; all 3 tried survive on a single-GPU runner |
 | 3 | T2 `test_host_or_ownership` reads `/proc/self/task` names; one unbounded wait | P3 | test-rigor | tests | default | static + developer's own first `make test` failure | Flaky by construction when another test's helpers are alive; one loop has no deadline |
 | 4 | D1 `helper_cpus` constructor parameter repeats what the engine's ambient startup affinity already gives | P3 | design | production | default | static | One more parameter + default on two constructors; only tests use the default |
 | 5 | D2 `std::optional<bool> bloom_crossed_host` (stack) | P3 | design | production | default | static | `!x` reads "did not cross" but means "no Bloom"; sibling flag is a plain bool |
 | 6 | F2 Docs: "island" not in the glossary, "groups" vs "islands", thread owner not in memory-management.md, two sentences wrong for a split island | P3 | documentation | production | default | static | Two words for one concept; PR 1 starts threads main does not document until PR 3 |
 | 7 | F3 Leftovers of the old shape (test names, tags, comments, a local name) | Nit | documentation | nits | - | static | Polish |
 
-Counts: P0 0, P1 0, P2 2, P3 4, nits 1.
+Counts: P0 0, P1 0, P2 1, P3 5, nits 1.
 
 ## Answers to the seven questions
 
@@ -114,7 +114,7 @@ Still wider than a production caller needs (none blocks):
 - **Same stack** (S2 checked all 25 commit pairs, not a sample): subjects, bodies, authors, committers and both dates byte-identical; no trailer; per pair, `diff(stack2_i, stack3_i)` equals `diff(X', X'')` file by file except the named adaptations
   (`islands` threaded through the per-key `try_create` and the private `create`; `route` -> `bloom_crossed_host`; publisher log 5 texts -> 3; test utils; the union transfer test with per-key shapes and `[construction]` tags; the doc phrases).
   REQUIRE / CHECK count deltas stack2 -> stack3 equal X' -> X'' in every touched test file. No deleted name in any of the 25 trees.
-- **Builds and tests (this review):** 2569 head 9ce6a052 built from scratch (`build-2569`, rc=0): unit tag set 753 cases / 215804 assertions pass, fault set PENDING_2569_FAULT. 2570 head (`wt-stack3`): unit 777 cases / 221062 assertions, fault 26 cases / 26703 assertions pass.
+- **Builds and tests (this review):** 2569 head 9ce6a052 built from scratch (`build-2569`, rc=0): unit tag set 753 cases / 215804 assertions pass, fault set 27 cases / 26830 assertions pass. 2570 head (`wt-stack3`): unit 777 cases / 221062 assertions, fault 26 cases / 26703 assertions pass.
   Same counts as the developer reports.
 - **Shadow rule on the 2570 head** (DEBUG log, 2 iterations, unmodified config): q21: `[dynamic_filter_shadow] ... decision=skip` 2 (one per iteration), `reason=shadowed` 2; q8: `decision=skip` 2, `reason=shadowed` 2. Fires as before.
   The same logs show the new line: `constructed filters published (Bloom arrays: none)` and `(... through pinned HOST memory)`.
@@ -175,8 +175,38 @@ The numbers in PR 3's table are right (this review: -178.7 / -36.9 / -24.0 / -0.
 
 ## Test findings and coverage gaps
 
-### T1 — [P2] What the suite proves depends on this machine having exactly two islands of two
-PENDING_MUTATION_TABLE
+### T1 — [P3] Three small coverage holes (mutation runs)
+Method: 17 single mutations compiled into one release build of the head and selected at run time (`REVIEW_MUT`, branch `review/xfer-r2` commit 3373c3e9, `runs/xfer_r2rev/probes/apply_mut.py`); each run = `sirius_unittest
+"[unite],[union_plan],[union_transfer],[multi_partition],[in_task_publication],[accumulation_workspace],[publisher]"` (138 cases) + `sirius_cuda_fault_test "[cuda_status_fault]~[.],[unite]"` (27 cases). Unmutated: all pass.
+"builder" = failing assertions in the builder / publisher level files (`test_dynamic_filter_union_transfer`, `_accumulation`, `_accumulation_fault`, `test_in_task_publication`, the integration test); "unite" = `test_dynamic_filter_unite{,_fault}`, `_union_plan`.
+
+| Mutation | 4 GPUs (two islands of two) | GPUs 0,1 only (one island) |
+|---|---|---|
+| builder groups every GPU alone (`sep`) | killed: builder 31 | killed: builder 25 |
+| builder ignores the caller's islands (`ignore_islands`) | killed: builder 10 | killed: builder 11 |
+| builder reports `crossed_host` always false / always true | killed: builder 19 / 22 | killed: builder 11 / - |
+| builder drops `degraded` (`b_nodeg`) | killed: builder 7 | killed: builder 5 |
+| `unite`: no `degraded` after a split | killed: builder 6, unite 26 | killed: builder 4 |
+| `unite`: no `degraded` after a halved window | killed: builder 1, unite 20 | killed: builder 1, unite 2 |
+| `unite`: always `degraded` | killed: builder 14, unite 664 | - |
+| cross stage skipped | killed: builder 9, unite 1889 | killed: builder 5, unite 68 |
+| fan-out missing outside the root's island | killed: builder 8, unite 3560 | survives (needs an island of 2 that is not the root's: 3+ GPUs; not reachable with 2) |
+| fan-out missing for the last member's last chunk | killed: builder 15, unite 4598 | - |
+| plan: wrong leader | killed: unite 558 (no builder test: result still exact) | - |
+| plan: islands 0 and 1 merged | killed: builder 2, unite 3768 | - |
+| publisher drops `host_staged` / `degraded` counter | killed: builder 6 / 2 | - / killed: builder 2 |
+| **builder hands no helper threads to `unite`** (`b_noworkers`) | **survives** | - |
+
+Single GPU visible (`CUDA_VISIBLE_DEVICES=0`): 45 cases skip; `b_nodeg`, `nodeg_split`, `ignore_islands` all survive (3 of 3 tried).
+
+Reading:
+- Round-1 coverage was not lost: every behaviour mutation is killed at builder level too (except the wrong leader, which only changes roles, and is killed by the workspace oracle of the unite tests and by `union_plan` tests).
+  The numeric workspace assertions did move (S1: `host_window_bytes`, `window_chunks`, `host_inputs`, islands after a split, per-member scratch, each with a line in `test_dynamic_filter_unite.cpp`; literal numbers only when the islands are exactly `{0,0,1,1}`).
+- Hole 1: nothing asserts that `finish` passes the manager's helpers on. It is a speed-only property (the OR is the same on one thread), so no correctness test can see it; today only the benchmark would. The lookup itself is tested (`test_host_or_ownership.cpp`).
+  Cheapest guard without widening the builder: none found; accept, or log the helper count in the existing DEBUG line and leave it to the timing gate. Not blocking.
+- Hole 2: the "islands are rejected" test (`test_dynamic_filter_union_transfer.cpp:300-309`) returns early when every GPU reaches every other, so the wrong-size rejection, which does not depend on topology, never runs on such a machine. Fix: do the size checks before the skip. (Probe G4 does this and passes on 2 and 4 GPUs.)
+- Hole 3: on a one-GPU runner the whole transfer is covered by `union_plan`, `host_or`, `peer_islands` tests only. Inherent to the feature; say in PR 2 / PR 3 that the tests need 2+ GPUs (4 for the literal-number cases).
+- Builder tests run with helpers or without by hardware (this machine: with, for 3-4 GPUs; a one-island machine: never); `unite` tests cover both explicitly, which is the right level.
 
 ### T2 — [P3] `test_host_or_ownership.cpp` counts threads by name in `/proc/self/task`
 - The developer's first full `make test` failed on exactly this (a helper of an earlier test still listed). The fix compares against a "settled" baseline; `settled_helper_threads()` loops until two listings 5 ms apart agree, with no deadline.
@@ -195,7 +225,24 @@ PENDING_MUTATION_TABLE
 - Round-1 items unchanged: stream destruction without the GPU current in `~memory_space`; `join_on_failure` synchronizing other GPUs' streams with the root current.
 
 ## Validation summary
-PENDING_VALIDATION
+Logs `runs/xfer_r2rev/logs/` (and `host/` for the standalone probes); chronological record with every command result in the checkpoint log at the end of this file.
+
+| Check | Result |
+|---|---|
+| 6 commits: build + own tests (release) | all rc=0, all pass (table in question 4) |
+| Probes G1-G6 (`[review_r2]`, 5 cases, 3360 assertions) | pass: release, ASan, LSan (leak check on), TSan |
+| TSan (clang, `ignore_noninstrumented_modules`): `[review_r2],[host_or]` 15 cases | pass, 0 reports |
+| TSan `[unite]` 7 cases / 30475; `[union_transfer]` 7 cases / 42491 | pass; 1 report each, both in DuckDB's jemalloc (no Sirius frame) |
+| TSan `[multi_partition]~[union_transfer],[in_task_publication]` 85 cases | pass; 8 reports: 7 jemalloc, 1 cuCascade `bump_ticket` (`fs_cache`), all known from the S6 review, none with a frame of this PR |
+| ASan `[review_r2],[host_or],[unite]` 22 cases / 34591; `[union_transfer],[multi_partition],[in_task_publication]` 92 cases / 48565; fault `[unite]` 2 cases / 24396 | pass, 0 reports |
+| LSan (leaks on, explicit check before `quick_exit`) `[review_r2],[host_or],[unite]` | pass, 0 reports |
+| Standalone `host_or_workers` probes L1-L7 | pass: plain, ASan+UBSan+leaks, TSan |
+| Mutation runs | 17 here + 10 on GPUs 0,1 + 4 on GPU 0 (T1) |
+| stack3: 2569 head built from scratch + tag sets; 2570 head tag sets; shadow rule q21 / q8 | pass (question 6) |
+| Timing ABBA + BAAB, 4 queries | question 7 |
+
+Not run: full `make test` (developer's run trusted for nothing here; the tag sets above were re-run); whole-engine sanitizer runs; Compute Sanitizer (no CUDA code changed since round 1's memcheck except the removed trampoline); pre-commit; stack3 per-commit builds (only the two heads);
+TSan of `main` to prove the 10 third-party reports pre-exist (file locations are outside the diff).
 
 ## Residual risk
 - Hardware: only two islands of two exist here. One island (full peer access), no peer access, islands of three or more are covered by dividing the real islands in tests and by `union_plan` tests; none was run or timed on such a machine. On a one-island machine PR 1-3 start no thread and `unite` never touches the host unless scratch is refused.
@@ -205,7 +252,7 @@ PENDING_VALIDATION
 - The timing is one machine, one configuration; q4 (-13.7 in an earlier developer session) was not re-timed here.
 
 ## Design and efficiency notes
-- Consulted: Ousterhout ch. 4-5 (deep modules, information leakage), ch. 9 ("better together or apart"); Iglberger guidelines 2-4 (design for change / testability, interface separation); Core Guidelines CP.25 / CP.26 (`jthread`, no detach), R.20 (owning `unique_ptr`), I.2 (no non-const globals: the registry is pre-existing), C.46 / F.51 on defaults; Agner Fog ch. 11 (threads) for the helper design.
+- Read for this round: Ousterhout 5.7 (defaults: "do the right thing without being asked") and 7.5 (pass-through variables) for D1; Core Guidelines CP.25 / CP.26 (joining thread, no detach) for the `jthread` switch. Iglberger, Agner Fog and the CUDA guide were not re-read: the restructure changes ownership and signatures, not the algorithm or the kernel (round 1 covered those).
 - Sound choices worth keeping: one owner with a forward-declared type; submitter always works on its own job (a job never waits for a helper, so helper loss only costs speed); stop token instead of a flag; null pointer instead of a second executor type;
   roles fixed before submission; the report struct kept only for the DEBUG line and tests.
 - Efficiency: nothing new on the hot path versus round 1 (same kernel, same split rule `min(max_parts, 2 * inputs)` capped by 128 KiB parts); the timing above is the end-to-end check. No microbenchmark was warranted by the restructure.
