@@ -287,7 +287,7 @@ def d2_construction_hpp(n, s):
              '    std::optional<bool> bloom_crossed_host;  ///< Whether the Bloom arrays crossed pinned HOST\n'
              '                                             ///< memory; nullopt when no key planned a Bloom filter\n'
              '    bool bloom_degraded = false;             ///< `accumulated_bloom_builder::publication::degraded`\n',
-             f'    std::optional<bloom_transfer> bloom;  ///< {BLOOM_MEMBER_DOC}\n',
+             '    std::optional<bloom_transfer> bloom;  ///< nullopt when no key planned a Bloom filter\n',
              'constructed_filters (trailing comments)')
     return swap(s, CONSTRUCTED_FILTERS, BLOOM_TRANSFER_TRAILING + CONSTRUCTED_FILTERS, 'bloom_transfer (trailing)')
 
