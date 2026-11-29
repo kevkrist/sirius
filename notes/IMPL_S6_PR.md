@@ -925,3 +925,45 @@ Nothing of this round is running. `$R/wt-s6`: clean at cb764adc, full build of t
 - 11:33:10 R3 gates a+b done: walk 10/10 build=0 test=0 (runs/s6r3/walk.status), make test rc in runs/s6r3/status.txt (log logs/maketest.log, wt-s6-split at head tree). Running: s1 q17-22, id q12-22, v22 q12-22. Then pressure + docs refold + notes.
 - R3 COMPLETE: final heads prod/s6 cb764adc, prod/s6-contract-2570 2c311135 on 6a613171. All gates a-h in (section 10.3). f: -539 ms (-3.62 %); h: main 15309 -> 14380 ms (-929, -6.07 %); identity 22/22; 55 activated / 0 refused / 0 held per pass. Nothing left running.
 - 21:13 make test at prod/s6 16d7c50c (wt-s6): rc=0, 14 steps exit 0 (runs/s6r4/logs/maketest_s6head.log). Timing main vs S6 head started: runs/s6r4/bin/session.sh s1 9 main,all,all,main <q...> (chunks), table 'python3 runs/s6r4/bin/table.py main all s1'.
+
+## 11. Round 4 rebase (2026-11-29 evening; onto the stack over the round-3 transfer PR)
+
+### 11.1 Heads and base
+
+| Branch | Round 3 (kept as `<branch>-round3`) | Round 4 |
+|---|---|---|
+| `prod/s6-contract-2570` | 2c311135 | **c5ce3262** (same two commits) |
+| `prod/s6` | cb764adc (10 commits on 6a613171) | **16d7c50c** (10 commits on 3aec80e0) |
+
+Base: `prod/stack4-2570-on-xfer` **3aec80e0** (see IMPL_TRANSFER_PR.md "Round 3 / stack4 per-commit builds"). `$R/wt-s6` is reset to the new `prod/s6` (not built); `$R/wt-s6-split` is at 16d7c50c, built.
+
+### 11.2 How rebased, conflicts, adaptations
+
+`$R/notes/xfer_rebase/stack4/rebase_s6.sh --move-refs`: one `git cherry-pick` per commit of 6a613171..`prod/s6-round3` onto 3aec80e0 in `wt-s6-split`, with the original author, committer and both dates. No conflict, no adaptation: S6 uses none of the names that changed (`bloom_crossed_host`, `bloom_degraded`, `helper_cpus`, the publisher's `host_staged`; grep of cb764adc outside the two stack files: none). Checks: messages, identities and dates byte-identical to round 3, no trailer; each commit's diff has the same `git patch-id --stable` as its round-3 counterpart; `git diff cb764adc 16d7c50c` has the same patch-id as `git diff 6a613171 3aec80e0`; every C++ file S6 changes is clang-format clean at each of the 10 commits (the two hunks of `sirius_plan_comparison_join.cpp` that round 3 reported at :734 / :901 are repaired in the stack commits that introduced them).
+
+### 11.3 Per-commit builds
+
+`runs/s6r4/bin/walk.sh` (resumable; `wt-s6-split`, release, targets `sirius_library sirius_unittest sirius_cuda_fault_test`, one lock hold per build; results `runs/s6r4/logs/walk.txt`, logs `walk_<n>_build.log`). All diffs are identical to round 3, so every commit was built only; the round-3 full spec ran once at the head.
+
+| # | commit (round 3) | subject | build | diff vs round 3; tests |
+|---|---|---|---|---|
+| 1 | f4a9e78e (c87d40b3) | feat(dynamic-filter): read channel and session terminal state without a lock | rc=0 | identical; build only |
+| 2 | c5ce3262 (2c311135) | test(dynamic-filter): guarantee a finalized construction site leaves its session terminal | rc=0 | identical; build only |
+| 3 | e579341e (f162e66c) | feat(pipeline): request operators when a pipeline finishes | rc=0 | identical; build only |
+| 4 | 489ebfd5 (1110c507) | feat(partition): record the bytes and rows a PARTITION's tasks routed | rc=0 | identical; build only |
+| 5 | b960959f (08e99acd) | feat(hash-join): decide Early Probe Activation and its Memory Admission | rc=0 | identical; build only |
+| 6 | 266e4471 (7e919a6d) | feat(hash-join): find a probe side's Started Consumers and latch one early activation | rc=0 | identical; build only |
+| 7 | f806a94a (4a69fad7) | feat(hash-join): activate the probe side early, off by default | rc=0 | identical; build only |
+| 8 | cd913db8 (a7d1a356) | feat(hash-join): activate the probe side early for joins that publish dynamic filters | rc=0 | identical; build only |
+| 9 | 26897c37 (26c65c57) | feat(hash-join): activate the probe side early for every eligible BUILD_PROBE join | rc=0 | identical; build only |
+| 10 | 16d7c50c (cb764adc) | docs(hash-join): document Early Probe Activation | rc=0 | identical; full spec of round 3: 149 cases / 43549 assertions pass (same counts as round 3) |
+
+pre-commit (`runs/xfer_rr/bin/pc.sh <worktree> run --from-ref prod/stack4-2570-on-xfer --to-ref HEAD`): contract head c5ce3262 rc=0 (13 hooks passed, 9 skipped, none failed; `runs/s6r4/logs/precommit_contract.log`); S6 head 16d7c50c rc=0 (15 passed, 7 skipped, none failed; `precommit_s6.log`); no file modified.
+
+PR drafts: `pr_descriptions/2569.md` and `2570.md` name `constructed_filters::bloom` (`std::optional<bloom_transfer>`) instead of `bloom_crossed_host`; `s6.md` and `2570_contract_addendum.md` mention neither and are unchanged.
+
+Not run by this rebase: full `make test`, identity, timing, sanitizers.
+
+### 11.4 Gates
+
+(for the caller to fill)
