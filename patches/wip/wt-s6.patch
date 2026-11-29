@@ -1,0 +1,113 @@
+# HEAD 61ba7debff02bd41dfb011a9c70b3336502a77d5 branch prod/s6
+diff --git a/src/op/early_probe_activation.cpp b/src/op/early_probe_activation.cpp
+index 2e51aabc..1a5bdc52 100644
+--- a/src/op/early_probe_activation.cpp
++++ b/src/op/early_probe_activation.cpp
+@@ -35,7 +35,9 @@
+ #include <cucascade/data/data_repository.hpp>
+ #include <cucascade/memory/memory_space.hpp>
+ 
++#include <cstdio>
+ #include <exception>
++#include <string>
+ #include <limits>
+ #include <unordered_set>
+ #include <utility>
+@@ -209,6 +211,8 @@ bool early_probe_activation::memory_admitted(partition_placement const* placemen
+              : std::nullopt;
+   };
+ 
++  std::size_t dbg_gone = 0, dbg_locked = 0, dbg_nodata = 0, dbg_gpu_n = 0, dbg_host_n = 0;
++  std::size_t dbg_gpu_bytes = 0, dbg_host_bytes = 0, dbg_claimed = 0;
+   // Batches still waiting for their CONCAT. A batch locked by a writer cannot be measured now.
+   auto readable         = true;
+   auto const& pending   = *_wiring.pending_build;
+@@ -216,14 +220,21 @@ bool early_probe_activation::memory_admitted(partition_placement const* placemen
+   for (std::size_t partition = 0; readable && partition < partitions; ++partition) {
+     for (auto const batch_id : pending.get_batch_ids(partition)) {
+       auto const batch = pending.get_data_batch_by_id(batch_id, partition);
+-      if (!batch) { continue; }  // Claimed since the IDs were listed; counted below.
++      if (!batch) { ++dbg_gone; continue; }  // Claimed since the IDs were listed; counted below.
+       auto const reader = batch->try_to_read_only();
+       if (!reader) {
++        ++dbg_locked;
+         readable = false;
+         break;
+       }
+       auto const* data = reader->get_data();
+-      if (data == nullptr) { continue; }
++      if (data == nullptr) { ++dbg_nodata; continue; }
++      {
++        auto const* sp = reader->get_memory_space();
++        auto const b = data->get_uncompressed_data_size_in_bytes();
++        if (sp != nullptr && sp->get_tier() == cucascade::memory::Tier::GPU) { dbg_gpu_bytes += b; ++dbg_gpu_n; }
++        else { dbg_host_bytes += b; ++dbg_host_n; }
++      }
+       auto const* space      = reader->get_memory_space();
+       auto const resident_on = space != nullptr && space->get_tier() == cucascade::memory::Tier::GPU
+                                  ? std::optional<int>{space->get_device_id()}
+@@ -244,6 +255,26 @@ bool early_probe_activation::memory_admitted(partition_placement const* placemen
+     charge_build_batch(demand, gpu_ids, placed_on(partition), std::nullopt, claimed[partition]);
+   }
+ 
++  {
++    for (auto const c : claimed) { dbg_claimed += c; }
++    std::string per_gpu;
++    for (std::size_t i = 0; i < gpu_count; ++i) {
++      char buf[160];
++      std::snprintf(buf, sizeof buf, " g%d:dem=%.3f,used=%.3f,stop=%.3f", gpu_ids[i],
++                    to_gib(demand[i]), to_gib(headroom[i].used_bytes),
++                    to_gib(headroom[i].stop_threshold_bytes));
++      per_gpu += buf;
++    }
++    std::string place;
++    if (placement != nullptr) { place = placement->to_string(); }
++    SIRIUS_LOG_INFO(
++      "[early_probe_dbg] join {} repo_partitions={} placement={} claimed_partitions={} "
++      "repo_gpu_n={} repo_gpu_gib={:.3f} repo_host_n={} repo_host_gib={:.3f} gone={} locked={} "
++      "nodata={} claimed_gib={:.3f}{}",
++      _wiring.join_id, partitions, place, claimed.size(), dbg_gpu_n, to_gib(dbg_gpu_bytes),
++      dbg_host_n, to_gib(dbg_host_bytes), dbg_gone, dbg_locked, dbg_nodata, to_gib(dbg_claimed),
++      per_gpu);
++  }
+   _measured.max_demand_bytes   = gpu_count == 0 ? 0 : std::ranges::max(demand);
+   _measured.min_headroom_bytes = std::numeric_limits<std::size_t>::max();
+   for (auto const& gpu : headroom) {
+diff --git a/src/op/sirius_physical_partition.cpp b/src/op/sirius_physical_partition.cpp
+index 7b417765..37eac3cd 100644
+--- a/src/op/sirius_physical_partition.cpp
++++ b/src/op/sirius_physical_partition.cpp
+@@ -265,6 +265,21 @@ void sirius_physical_partition::sink(operator_data const& input_data, ::cuda::st
+         next.next_operator_port_name, batches[i], destination);
+     }
+   }
++  {
++    std::size_t total = 0;
++    std::size_t rows  = 0;
++    for (auto const& b : batches) {
++      if (!b) { continue; }
++      auto const st = get_batch_rows_and_bytes(*b);
++      total += st.bytes;
++      rows += st.rows.value_or(0);
++    }
++    auto const sum = dbg_routed.fetch_add(total) + total;
++    SIRIUS_LOG_INFO("[early_probe_dbg] partition {} sink batches={} mode={} parts={} bytes_gib={:.4f} rows={} cum_gib={:.4f}",
++                    this->get_operator_id(), batches.size(), static_cast<int>(routing->mode),
++                    routing->placement->num_partitions(), static_cast<double>(total) / 1073741824.0, rows,
++                    static_cast<double>(sum) / 1073741824.0);
++  }
+ }
+ 
+ namespace {
+diff --git a/src/op/sirius_physical_partition.hpp b/src/op/sirius_physical_partition.hpp
+index 78b16596..3dbe9a06 100644
+--- a/src/op/sirius_physical_partition.hpp
++++ b/src/op/sirius_physical_partition.hpp
+@@ -114,6 +114,7 @@ class sirius_physical_partition : public sirius_physical_operator {
+   sizing_basis _sizing_basis{sizing_basis::measured};
+   uint64_t _sizing_bytes{0};
+   std::atomic<uint64_t> _actual_bytes{0};
++  std::atomic<uint64_t> dbg_routed{0};
+ };
+ 
+ }  // namespace sirius::op
