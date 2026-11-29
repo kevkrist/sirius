@@ -29,3 +29,6 @@
 - run rel sirius_unittest '[review_r2]' rc=0 16:18:37 log=/opt/dlami/nvme/dfperf/runs/xfer_r2rev/logs/g_release.log sanitizer-reports=0 | All tests passed (3360 assertions in 5 test cases)  
 - sanitizer build clang-tsan [sirius_unittest] rc=0 16:26:44 head=3373c3e9 log=/opt/dlami/nvme/dfperf/runs/xfer_r2rev/logs/build_clang-tsan.log
 - MUT none: unit rc=0 () fault rc=0 () failing files: none
+- sanitizer build clang-asan [sirius_unittest sirius_cuda_fault_test] rc=0 16:33:02 head=3373c3e9 log=/opt/dlami/nvme/dfperf/runs/xfer_r2rev/logs/build_clang-asan.log
+- run tsan sirius_unittest '[review_r2],[host_or]' rc=0 16:34:08 log=/opt/dlami/nvme/dfperf/runs/xfer_r2rev/logs/tsan_r2_hostor.log sanitizer-reports=0 | All tests passed (4116 assertions in 15 test cases)  
+- run asan sirius_unittest '[review_r2],[host_or],[unite]' rc=0 16:37:00 log=/opt/dlami/nvme/dfperf/runs/xfer_r2rev/logs/asan_A.log sanitizer-reports=0 | All tests passed (34591 assertions in 22 test cases)  
