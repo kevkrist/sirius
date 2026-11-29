@@ -30,3 +30,8 @@ label=stop05_off arm=off q=3 rc=0 22:50:26
 - 02:04:48 CFG=/opt/dlami/nvme/dfperf/runs/s6r/pressure/test_config_12g.yaml one_query.sh b12g_off off 18 5 rc=0 out=runs/s6r/b12g_off
 - 02:06:31 CFG=/opt/dlami/nvme/dfperf/runs/s6r/pressure/test_config_12g.yaml one_query.sh b12g_allset allset 18 5 rc=0 out=runs/s6r/b12g_allset
 - 02:06:54 CFG=/opt/dlami/nvme/dfperf/runs/s6r/pressure/test_config_12g.yaml one_query.sh b12g_allset allset 3 5 rc=0 out=runs/s6r/b12g_allset
+- 02:07:17 CFG=/opt/dlami/nvme/dfperf/runs/s6r/pressure/test_config_12g.yaml one_query.sh b12g_off off 3 5 rc=0 out=runs/s6r/b12g_off
+- 02:07:17 group 12g done
+- 02:07 all groups done (20g,16g,12g,stop05; q9,q18,q3; allset/off; 5 iters). Table: runs/s6r/out/b_pressure.md (python3 runs/s6r/bin/b_table.py 20g 16g 12g stop05).
+- NOTE: wt-s6 was moved by the resolution agent during this review: stop05_* (22:27) ran b25915b4 (log line early_probe_activation.cpp:248); all b<cfg>_* iter5 runs ran d3ae8829 (cpp:269). Dirs b20g_allset/*iter3* (00:39) are not from this log.
+- Nothing of agentB left running.

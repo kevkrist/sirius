@@ -36,7 +36,7 @@ Proposals: `dfperf/notes:notes/xfer_rebase/proposals_F2_F3_F4.md`, `notes/IMPL_S
 
 - **S6 review fixes**: rebase onto `prod/stack2-2570-on-xfer`, memory-estimate fix, reviewer's race tests adopted, sanitizers, full gates.
 - **Hybrid one-shot measurement**: is one-shot construction at CONCAT for whole-arriving builds + PARTITION-site for multi-partition builds faster than PARTITION-only, with transfer + eager both present? 8 arms × 17 queries in one binary. `proto/hybrid-full` 905b9ade → `notes/HYBRID_FULL.md`. Earlier partial answer: −160 for one-shot without eager/transfer; tie with eager.
-- S6 memory-pressure comparison (reviewer side-check) → `notes/REVIEW_S6_PR_agentB.md`.
+- **S6 memory check is not sound yet** (reviewer side-check, `notes/REVIEW_S6_PR_agentB.md`): same query + same memory gives different demand estimates run to run (~2x) so the verdict flips; one build charged 0 bytes; log line can't prove the rule. No wrong result, no hang, no slowdown beyond noise under pressure (TEST configs). Root cause open → next fix round after the current one.
 
 ## Not done
 
@@ -89,4 +89,5 @@ Raw run tables: `dfperf/notes:runs/`.
 
 ## Log
 
+- 2026-11-29: S6 memory side-check back: estimate unstable, needs another round. Leak/race side-check clean.
 - 2026-11-29: index created. Transfer PR review fixes done; stack rebuilt (`stack2`); S6 reviewed, fixes running; hybrid measurement running.

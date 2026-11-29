@@ -17,3 +17,4 @@
 - 22:21 build rc=0 at 22:21, HEAD 905b9ade clean. m2 chunk 1 started (drive2.sh).
 - 22:43 m2 q3 done (1/17, all 16 rc=0, results identical). Per query ~7 min of lock + ~15 min lock wait (4+ other agents queue).
 - 01:49 chunk 1 ended: 2/17 done, all rc=0. drive2.sh now checkpoints per query.
+- 02:16 m2 q8 done (3/17 queries; non-zero rc so far: 0). Resume: rerun bin/drive2.sh
