@@ -268,6 +268,7 @@ set(TEST_SOURCES
     test/cpp/operator/test_early_probe_activation.cpp
     test/cpp/operator/test_early_probe_memory_refusal.cpp
     test/cpp/operator/test_early_probe_activation_races.cpp
+    test/cpp/operator/test_review_s6_r2.cpp
     test/cpp/operator/test_build_probe_reclaim.cpp
     test/cpp/operator/test_ungrouped_aggregate_empty_input.cpp
     test/cpp/integration/test_gpu_execution_join_empty_sides.cpp
