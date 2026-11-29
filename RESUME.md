@@ -1,3 +1,5 @@
+See RESUME_PLAN.md for the current unattended plan (2026-11-29).
+
 # RESUME — DF perf campaign (stack sirius-db/sirius #2569 -> #2570), start here in a fresh session
 
 Auto-checkpointed every 10 min to fork kevkrist/sirius: this branch (`dfperf/notes`) + code branches `dfperf/{proto,mb,prod}/*`.
