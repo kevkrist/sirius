@@ -15,9 +15,9 @@ Make Sirius faster on TPC-H SF1000 by improving the dynamic-filter (DF) code of 
 
 | # | Piece | What it does | State | Branch (`dfperf/…`) | Gain (ms per 22-query pass) |
 |---|---|---|---|---|---|
-| 1 | Transfer PR | One mechanism (`unite`) to merge + copy Bloom filters across GPUs; CPU OR across GPU pairs | Coded, reviewed, review fixes done. Structure round (owner-approved) **in progress** | `prod/xfer-main` 3acf9c06 (on upstream main f1595eb3) | −258 vs main on 10 queries (q21 −193, q7 −40, q10 −23) |
-| 2 | PR 2569 | Construction at PARTITION + shadow rule | Shadow rule **pushed upstream** (head 08963d79). Rebased over transfer PR, every commit builds | `prod/stack2-2569-on-xfer` 319fa51d | shadow rule −343 alone |
-| 3 | PR 2570 | Switch to PARTITION-site construction | Shadow rule **pushed upstream** (head 317e0cfc). Rebased over transfer PR, every commit builds. Gets 2 extra contract commits from S6 | `prod/stack2-2570-on-xfer` 3de4ff90, `prod/s6-contract-2570` | stack with vs without transfer: −194 (17 DF queries) |
+| 1 | Transfer PR | One mechanism (`unite`) to merge + copy Bloom filters across GPUs; CPU OR across GPU pairs | Coded, reviewed, review fixes done. Restructured into 3 stacked PRs (owner-approved), all gates green; restructure **under review** | `prod/xfer-1-islands-hostor` b76694e0 → `prod/xfer-2-unite` 50d92338 → `prod/xfer-3-switch` e7c52e04 (on upstream main f1595eb3); PR text drafts `notes/xfer_pr_descriptions/` | −258 vs main on 10 queries (q21 −193, q7 −40, q10 −23) |
+| 2 | PR 2569 | Construction at PARTITION + shadow rule | Shadow rule **pushed upstream** (head 08963d79). Rebased over transfer PR, every commit builds | `prod/stack3-2569-on-xfer` 9ce6a052 | shadow rule −343 alone |
+| 3 | PR 2570 | Switch to PARTITION-site construction | Shadow rule **pushed upstream** (head 317e0cfc). Rebased over transfer PR, every commit builds. Gets 2 extra contract commits from S6 | `prod/stack3-2570-on-xfer` 6a613171, `prod/s6-contract-2570` | stack with vs without transfer: −194 (17 DF queries) |
 | 4 | S6 (upstream issue 1825) | Start probe-side scans as soon as the build side is closed and filters are final ("Early Probe Activation") | Coded, reviewed (no serious finding), review fixes done, rebased on `stack2`, all gates green. Round 2 on memory estimate **in progress** | `prod/s6` f8be56a3 (round 1: `prod/s6-round1` 61ba7deb) on `prod/s6-contract-2570` c110a38d (pre-review: `prod/s6-pre-review` b25915b4) | −524 (−3.5%) on/off in same binary, 22 queries, no query slower |
 
 Reference totals (ms per pass): DF off 16,627 · base 15,225 · old stack tip ≈ 15,310 · S6 base 14,881 → 14,335 with S6.
@@ -56,7 +56,8 @@ One binary (`proto/hybrid-full` 905b9ade), 8 arms × 17 DF queries, 10 hot runs 
 
 **Production**
 - `prod/xfer-main` — Transfer PR (6 commits on main). `prod/xfer-main-pre-review`, `prod/xfer-main-fixups` — before / during review fixes.
-- `prod/stack2-2569-on-xfer`, `prod/stack2-2570-on-xfer` — PR stack rebased over transfer PR, clean history. `prod/stack-25xx-on-xfer` — earlier rebase (old S6 base).
+- `prod/xfer-1-islands-hostor`, `prod/xfer-2-unite`, `prod/xfer-3-switch` (= `prod/xfer-main`) — Transfer PR as 3 stacked PRs. `prod/xfer-main-round1` — single-PR form before restructure.
+- `prod/stack3-2569-on-xfer`, `prod/stack3-2570-on-xfer` — PR stack rebased over restructured transfer PR, every commit builds. `prod/stack2-*` — previous rebase. `prod/stack-25xx-on-xfer` — earlier rebase (old S6 base).
 - `prod/ctl-stack-25xx-on-main` — control: stack on main without transfer (for A/B).
 - `prod/s6-contract-2570`, `prod/s6` — S6. `*-pre-review` — as reviewed.
 - `apply/2569`, `apply/2570` — exactly what was pushed upstream (shadow rule). `backup/pr2569-a2d6bd5a`, `backup/pr2570-ae939824` — upstream heads before that push ("tip" in all notes).
@@ -97,6 +98,7 @@ Raw run tables: `dfperf/notes:runs/`.
 - 2026-11-29: S6 memory side-check back: estimate unstable, needs another round. Leak/race side-check clean.
 - 2026-11-29: hybrid one-shot measured: tie without eager, slower with eager → recommend PARTITION-site only.
 - 2026-11-29: S6 review round 1 resolved (61ba7deb): −524 ms, all gates green; round 2 (memory estimate) started.
+- 2026-11-29: transfer PR restructure done (helper threads owned by memory manager, narrower interfaces, 3 PRs: +1131/+2623/+934 lines); full tests pass, 22/22 identical, q21 −181 ms; review started.
 - 2026-11-29: S6 round 2 reviewed (no serious finding; charge too low for narrow builds) → round 3 started. Transfer PR restructured into `prod/xfer-{1,2,3}-*`, stack rebuilt as `prod/stack3-*` (gates still running).
 - 2026-11-29: S6 round 2 coded (f8be56a3), review started.
 - 2026-11-29: owner approved all recommendations; transfer PR structure round started.

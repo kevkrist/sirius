@@ -1,4 +1,129 @@
 # HEAD c4f2ccc4b5ce5b40b929c932424105bed8a0267e branch prod/s6
+diff --git a/src/op/early_probe_activation.cpp b/src/op/early_probe_activation.cpp
+index 6eb00510..5ba9728e 100644
+--- a/src/op/early_probe_activation.cpp
++++ b/src/op/early_probe_activation.cpp
+@@ -181,13 +181,17 @@ activation_verdict early_probe_activation::evaluate(partition_placement const* p
+     .memory_admitted       = true};
+   _measured.pending_channels = inputs.pending_channels;
+   if (decide_activation(inputs) == activation_verdict::open) {
+-    inputs.memory_admitted = memory_admitted(placement, routed->bytes_per_destination);
++    std::vector<std::size_t> partition_demand(routed->destinations.size());
++    std::ranges::transform(routed->destinations, partition_demand.begin(), [](auto const& destination) {
++      return build_partition_demand(destination.bytes, destination.rows);
++    });
++    inputs.memory_admitted = memory_admitted(placement, partition_demand);
+   }
+   return decide_activation(inputs);
+ }
+ 
+ bool early_probe_activation::memory_admitted(partition_placement const* placement,
+-                                             std::span<std::size_t const> routed_bytes)
++                                             std::span<std::size_t const> partition_demand)
+ {
+   auto const gpu_count = _wiring.spaces.size();
+   std::vector<int> gpu_ids(gpu_count);
+@@ -202,11 +206,11 @@ bool early_probe_activation::memory_admitted(partition_placement const* placemen
+            .used_bytes           = available >= gpu.capacity_bytes ? 0 : gpu.capacity_bytes - available,
+            .stop_threshold_bytes = gpu.stop_threshold_bytes};
+   }
+-  for (std::size_t partition = 0; partition < routed_bytes.size(); ++partition) {
++  for (std::size_t partition = 0; partition < partition_demand.size(); ++partition) {
+     auto const placed_on = placement != nullptr && partition < placement->num_partitions()
+                              ? placement->device_for(partition)
+                              : std::nullopt;
+-    charge_build_bytes(demand, gpu_ids, placed_on, routed_bytes[partition]);
++    charge_build_partition(demand, gpu_ids, placed_on, partition_demand[partition]);
+   }
+   if (auto const decider = deciding_gpu(headroom, demand)) {
+     _measured.decider = deciding_reading{.gpu_id       = gpu_ids[*decider],
+diff --git a/src/op/early_probe_activation.hpp b/src/op/early_probe_activation.hpp
+index e169f825..b179c276 100644
+--- a/src/op/early_probe_activation.hpp
++++ b/src/op/early_probe_activation.hpp
+@@ -58,6 +58,7 @@
+ 
+ #include "memory/size_arithmetic.hpp"
+ #include "op/early_probe_mode.hpp"
++#include "sirius_config.hpp"
+ 
+ #include <cucascade/memory/config.hpp>
+ 
+@@ -193,40 +194,46 @@ template <std::ranges::input_range Headroom, std::ranges::input_range Demand>
+ }
+ 
+ /**
+- * @brief Copies of the build data its GPU has to hold beyond the data itself until its hash table
+- * is built: the concatenated output, and the hash table with its working set
++ * @brief The GPU memory one build partition needs from landing on its GPU until its hash table is built
++ *
++ * The partition's batches land on the GPU (@p bytes). The build CONCAT writes them into one table of the same size and releases them, and the join then builds its hash table over that table at `config::BUILD_PROBE_HASH_TABLE_BYTES_PER_ROW` per row. So the partition holds twice its bytes while it is concatenated, and its bytes plus the hash table from then on. The result is the larger of the two.
++ *
++ * This is the cost model that selects BUILD_PROBE (`compute_hash_join_partition_strategy`), applied to what was really routed to the partition instead of to an average per GPU, so an uneven hash split is counted. The result is never below that model. What the model leaves out is left out here as well: the slots cuDF adds when it rounds a hash table's capacity, and a key column the join restores from a compressed carrier and keeps beside its hash table.
++ *
++ * The landing is charged whether or not the bytes are on the GPU now. Build data waiting for its CONCAT is idle repository data, which the downgrade executor moves to host memory first, so where it resides is not a fact the build can rely on. Bytes already on the GPU are part of its measured usage as well, so for them the result is too high by what the GPU already holds.
++ *
++ * @param bytes The decoded bytes routed to the partition
++ * @param rows The rows routed to the partition
++ * @return The bytes to set aside on the partition's GPU, saturating
+  */
+-inline constexpr std::size_t build_copies = 2;
++[[nodiscard]] constexpr std::size_t build_partition_demand(std::size_t bytes,
++                                                           std::size_t rows) noexcept
++{
++  auto const hash_table =
++    memory::saturating_mul(rows, config::BUILD_PROBE_HASH_TABLE_BYTES_PER_ROW);
++  return memory::saturating_add(bytes, std::max(bytes, hash_table));
++}
+ 
+ /**
+  * @brief Adds one build partition's share of the Build-Progress Demand
+  *
+- * The partition is charged to the GPU it is placed on: its bytes once for landing there, plus
+- * `build_copies` times its bytes. A partition that is unpinned, or placed on a GPU outside @p
+- * gpu_ids, may be built anywhere and is charged to every GPU.
+- *
+- * The landing is charged whether or not the bytes are on that GPU now. Build data waiting for its
+- * CONCAT is idle repository data, which the downgrade executor moves to host memory first, so where
+- * it resides is not a fact the build can rely on; and bytes already on the GPU are part of its
+- * measured usage as well. The charge is therefore too high by at most the build bytes that GPU
+- * already holds, and never too low.
++ * The partition is charged to the GPU it is placed on. A partition that is unpinned, or placed on a GPU outside @p gpu_ids, may be built anywhere and is charged to every GPU.
+  *
+  * @param[in,out] demand_bytes Demand per GPU, in the order of @p gpu_ids; sums saturate
+  * @param gpu_ids The device IDs of the query's GPUs
+  * @param placed_on The GPU the partition is placed on, or nullopt when unpinned
+- * @param partition_bytes The decoded bytes routed to the partition
++ * @param partition_demand_bytes The partition's `build_partition_demand`
+  */
+-constexpr void charge_build_bytes(std::span<std::size_t> demand_bytes,
+-                                  std::span<int const> gpu_ids,
+-                                  std::optional<int> placed_on,
+-                                  std::size_t partition_bytes) noexcept
++constexpr void charge_build_partition(std::span<std::size_t> demand_bytes,
++                                      std::span<int const> gpu_ids,
++                                      std::optional<int> placed_on,
++                                      std::size_t partition_demand_bytes) noexcept
+ {
+   auto const pinned = placed_on && std::ranges::find(gpu_ids, *placed_on) != gpu_ids.end();
+   auto const count  = std::min(demand_bytes.size(), gpu_ids.size());
+-  auto const needed = memory::saturating_mul(build_copies + 1, partition_bytes);
+   for (std::size_t index = 0; index < count; ++index) {
+     if (pinned && *placed_on != gpu_ids[index]) { continue; }
+-    demand_bytes[index] = memory::saturating_add(demand_bytes[index], needed);
++    demand_bytes[index] = memory::saturating_add(demand_bytes[index], partition_demand_bytes);
+   }
+ }
+ 
+@@ -400,7 +407,7 @@ class early_probe_activation final {
+ 
+   [[nodiscard]] activation_verdict evaluate(partition_placement const* placement);
+   [[nodiscard]] bool memory_admitted(partition_placement const* placement,
+-                                     std::span<std::size_t const> routed_bytes);
++                                     std::span<std::size_t const> partition_demand);
+   void leave_armed(state next) noexcept;
+ 
+   wiring _wiring;
 diff --git a/src/op/sirius_physical_partition.hpp b/src/op/sirius_physical_partition.hpp
 index 4103f435..6bb5d4dd 100644
 --- a/src/op/sirius_physical_partition.hpp
@@ -57,3 +182,266 @@ index 4103f435..6bb5d4dd 100644
       */
      [[nodiscard]] bool input_routed() const noexcept { return claimed_inputs == routed_inputs; }
    };
+diff --git a/test/cpp/operator/early_probe_test_utils.hpp b/test/cpp/operator/early_probe_test_utils.hpp
+index 63e97b16..293bbfb9 100644
+--- a/test/cpp/operator/early_probe_test_utils.hpp
++++ b/test/cpp/operator/early_probe_test_utils.hpp
+@@ -337,16 +337,16 @@ struct gpu_fixture {
+     stream.sync();
+   }
+ 
+-  /// A one-column batch of `rows` INT64 values resident on the GPU.
+-  [[nodiscard]] std::shared_ptr<cucascade::data_batch> batch(cudf::size_type rows) const
++  /// A batch of `rows` rows in `column_count` columns of `type`, resident on the GPU.
++  [[nodiscard]] std::shared_ptr<cucascade::data_batch> batch(
++    cudf::size_type rows, cudf::type_id type = cudf::type_id::INT64, int column_count = 1) const
+   {
+     auto stream = space->acquire_stream();
+     std::vector<std::unique_ptr<cudf::column>> columns;
+-    columns.push_back(cudf::make_numeric_column(cudf::data_type{cudf::type_id::INT64},
+-                                                rows,
+-                                                cudf::mask_state::UNALLOCATED,
+-                                                stream,
+-                                                space->get_default_allocator()));
++    for (int column = 0; column < column_count; ++column) {
++      columns.push_back(cudf::make_numeric_column(
++        cudf::data_type{type}, rows, cudf::mask_state::UNALLOCATED, stream, space->get_default_allocator()));
++    }
+     auto result = sirius::make_data_batch(
+       cudf::table{std::move(columns)}, *space, stream, sirius::telemetry::batch_telemetry_info{});
+     stream.sync();
+diff --git a/test/cpp/operator/test_early_probe_activation.cpp b/test/cpp/operator/test_early_probe_activation.cpp
+index 215fc996..267bdcce 100644
+--- a/test/cpp/operator/test_early_probe_activation.cpp
++++ b/test/cpp/operator/test_early_probe_activation.cpp
+@@ -34,6 +34,7 @@
+ #include "op/sirius_physical_partition.hpp"
+ #include "operator/early_probe_test_utils.hpp"
+ #include "operator/partitioned_join_test_utils.hpp"
++#include "sirius_config.hpp"
+ #include "utils/log_test_utils.hpp"
+ 
+ #include <catch.hpp>
+@@ -41,6 +42,7 @@
+ #include <cucascade/data/data_repository.hpp>
+ #include <cucascade/memory/common.hpp>
+ 
++#include <algorithm>
+ #include <array>
+ #include <cstddef>
+ #include <format>
+@@ -161,45 +163,78 @@ TEST_CASE("admits_build_progress keeps every GPU at or below its spill-stop thre
+                               std::array<std::size_t, 1>{3}));
+ }
+ 
+-TEST_CASE("charge_build_bytes charges a partition to the GPU that will build it",
++TEST_CASE("build_partition_demand is the larger of two copies and one copy with its hash table",
++          "[early_probe][unit]")
++{
++  auto const per_row = sirius::config::BUILD_PROBE_HASH_TABLE_BYTES_PER_ROW;
++
++  SECTION("a build narrower than its hash table needs its bytes and the hash table")
++  {
++    // One 4-byte key per row: five times its bytes.
++    CHECK(op::build_partition_demand(400, 100) == 400 + 100 * per_row);
++    CHECK(op::build_partition_demand(400, 100) == 2000);
++  }
++  SECTION("a build as wide as its hash table needs twice its bytes either way")
++  {
++    CHECK(op::build_partition_demand(100 * per_row, 100) == 200 * per_row);
++  }
++  SECTION("a build wider than its hash table needs twice its bytes")
++  {
++    CHECK(op::build_partition_demand(6400, 100) == 12800);
++    CHECK(op::build_partition_demand(6400, 0) == 12800);
++  }
++  SECTION("an empty partition needs nothing")
++  {
++    CHECK(op::build_partition_demand(0, 0) == 0);
++  }
++  SECTION("products and sums saturate")
++  {
++    auto const huge = std::numeric_limits<std::size_t>::max();
++    CHECK(op::build_partition_demand(huge, 1) == huge);
++    CHECK(op::build_partition_demand(1, huge) == huge);
++    CHECK(op::build_partition_demand(huge / 2 + 1, 0) == huge);
++  }
++}
++
++TEST_CASE("charge_build_partition charges a partition to the GPU that will build it",
+           "[early_probe][unit]")
+ {
+   std::array const gpus{0, 1, 2};
+   std::array<std::size_t, 3> demand{};
+ 
+-  SECTION("a pinned partition needs its landing and both working copies on its GPU")
++  SECTION("a pinned partition is charged to its GPU alone")
+   {
+-    op::charge_build_bytes(demand, gpus, 1, 100);
++    op::charge_build_partition(demand, gpus, 1, 300);
+     CHECK(demand == std::array<std::size_t, 3>{0, 300, 0});
+   }
+   SECTION("the charges of several partitions add up per GPU")
+   {
+-    op::charge_build_bytes(demand, gpus, 1, 100);
+-    op::charge_build_bytes(demand, gpus, 0, 10);
+-    op::charge_build_bytes(demand, gpus, 1, 1);
++    op::charge_build_partition(demand, gpus, 1, 300);
++    op::charge_build_partition(demand, gpus, 0, 30);
++    op::charge_build_partition(demand, gpus, 1, 3);
+     CHECK(demand == std::array<std::size_t, 3>{30, 303, 0});
+   }
+   SECTION("an unpinned partition is charged to every GPU")
+   {
+-    op::charge_build_bytes(demand, gpus, std::nullopt, 100);
++    op::charge_build_partition(demand, gpus, std::nullopt, 300);
+     CHECK(demand == std::array<std::size_t, 3>{300, 300, 300});
+   }
+   SECTION("a partition placed on a GPU the query does not use is charged to every GPU")
+   {
+-    op::charge_build_bytes(demand, gpus, 7, 1);
++    op::charge_build_partition(demand, gpus, 7, 3);
+     CHECK(demand == std::array<std::size_t, 3>{3, 3, 3});
+   }
+-  SECTION("a partition that received nothing charges nothing")
++  SECTION("a partition that needs nothing charges nothing")
+   {
+-    op::charge_build_bytes(demand, gpus, 1, 0);
++    op::charge_build_partition(demand, gpus, 1, 0);
+     CHECK(demand == std::array<std::size_t, 3>{0, 0, 0});
+   }
+-  SECTION("products and sums saturate")
++  SECTION("sums saturate")
+   {
+     auto const huge = std::numeric_limits<std::size_t>::max();
+-    op::charge_build_bytes(demand, gpus, 0, huge / 2);
+-    op::charge_build_bytes(demand, gpus, 1, huge);
+-    op::charge_build_bytes(demand, gpus, 1, 5);
++    op::charge_build_partition(demand, gpus, 0, huge);
++    op::charge_build_partition(demand, gpus, 1, huge - 1);
++    op::charge_build_partition(demand, gpus, 1, 5);
+     CHECK(demand == std::array<std::size_t, 3>{huge, huge, 0});
+   }
+ }
+@@ -690,15 +725,34 @@ TEST_CASE("an armed join that never waits for a build is closed, not activated",
+   CHECK(gpu.stats.early_probe_activations.load() == 0);
+ }
+ 
+-TEST_CASE("Memory Admission sets aside three times the bytes the build PARTITION routed",
++TEST_CASE("Memory Admission sets aside what the routed build needs until its hash table is built",
+           "[early_probe]")
+ {
++  /// One 4-byte key per row, one 8-byte key per row, 32 bytes per row: the hash table is larger
++  /// than, twice, and smaller than the build.
++  struct shape {
++    cudf::type_id type;
++    int column_count;
++    std::size_t bytes_per_row;
++  };
++  auto const build = GENERATE(shape{cudf::type_id::INT32, 1, 4},
++                              shape{cudf::type_id::INT64, 1, 8},
++                              shape{cudf::type_id::INT64, 4, 32});
++  constexpr std::size_t rows = std::size_t{1} << 16;
++  CAPTURE(build.bytes_per_row);
++
+   gpu_fixture gpu;
+   plan graph;
+-  auto wired       = wire_join(graph, graph.scan(), graph.scan());
+-  auto const batch = gpu.batch(1 << 16);  // 512 KiB resident on the GPU
++  auto wired = wire_join(graph, graph.scan(), graph.scan());
++  auto const new_batch = [&] {
++    return gpu.batch(static_cast<cudf::size_type>(rows), build.type, build.column_count);
++  };
++  auto const batch = new_batch();
+   auto const bytes = batch->to_read_only().get_data()->get_uncompressed_data_size_in_bytes();
+-  REQUIRE(bytes >= (std::size_t{1} << 19));
++  REQUIRE(bytes == rows * build.bytes_per_row);
++  // Two copies while the build is concatenated, then one copy and the hash table.
++  auto const demand =
++    std::max(2 * bytes, bytes + rows * sirius::config::BUILD_PROBE_HASH_TABLE_BYTES_PER_ROW);
+   auto const& latch = wired.join().early_probe_state();
+   wired.enter_build_probe();
+   wired.route_build_through_partition();
+@@ -745,7 +799,7 @@ TEST_CASE("Memory Admission sets aside three times the bytes the build PARTITION
+       case fate::held_by_a_writer: writer.emplace(batch->to_mutable()); break;
+     }
+ 
+-    auto const asked = asked_with_room(admitted ? 3 * bytes : 3 * bytes - 1);
++    auto const asked = asked_with_room(admitted ? demand : demand - 1);
+     CHECK(asked == (admitted ? static_cast<sirius_physical_operator*>(wired.probe_concat)
+                              : wired.build_concat));
+     CHECK(latch.last_verdict() ==
+@@ -755,13 +809,13 @@ TEST_CASE("Memory Admission sets aside three times the bytes the build PARTITION
+     CHECK_FALSE(latch.armed());
+   }
+ 
+-  SECTION("the bytes of every routed batch add up")
++  SECTION("the bytes and rows of every routed batch add up")
+   {
+     auto const admitted = GENERATE(true, false);
+     wired.route_build_batch(batch);
+-    wired.route_build_batch(gpu.batch(1 << 16));
++    wired.route_build_batch(new_batch());
+     wired.complete_build_layout();
+-    asked_with_room(admitted ? 6 * bytes : 6 * bytes - 1);
++    asked_with_room(admitted ? 2 * demand : 2 * demand - 1);
+     CHECK(latch.activated() == admitted);
+   }
+ 
+@@ -783,7 +837,7 @@ TEST_CASE("Memory Admission sets aside three times the bytes the build PARTITION
+   {
+     // What a failed query leaves behind: its task counts as completed without having deposited.
+     wired.route_build_batch(batch);
+-    auto const abandoned = wired.claim_build_input(gpu.batch(1 << 16));
++    auto const abandoned = wired.claim_build_input(new_batch());
+     wired.complete_build_layout();
+ 
+     op::wire_early_probe_activation(
+@@ -811,12 +865,12 @@ TEST_CASE("Memory Admission sets aside three times the bytes the build PARTITION
+   {
+     wired.route_build_batch(batch);
+     wired.complete_build_layout();
+-    CHECK(asked_with_room(3 * bytes - 1) == wired.build_concat);
++    CHECK(asked_with_room(demand - 1) == wired.build_concat);
+     REQUIRE(latch.last_verdict() == activation_verdict::memory_refused);
+ 
+     // Asked afresh with this much room, the join would be admitted.
+     gpu.move_to_host(*batch);
+-    REQUIRE(gpu.used() + 3 * bytes <= gpu_fixture::capacity);
++    REQUIRE(gpu.used() + demand <= gpu_fixture::capacity);
+     CHECK(wired.asked_producer() == wired.build_concat);
+     CHECK(wired.asked_producer() == wired.build_concat);
+     CHECK_FALSE(latch.activated());
+@@ -846,6 +900,9 @@ TEST_CASE("the [early_probe] line reports the Memory Admission reading of the de
+   auto wired       = wire_join(graph, graph.scan(), graph.scan());
+   auto const batch = gpu.batch(1 << 24);  // 128 MiB resident on the GPU
+   auto const bytes = batch->to_read_only().get_data()->get_uncompressed_data_size_in_bytes();
++  // Rows of 8 bytes: the hash table is twice the build.
++  auto const demand =
++    bytes + (std::size_t{1} << 24) * sirius::config::BUILD_PROBE_HASH_TABLE_BYTES_PER_ROW;
+   wired.enter_build_probe();
+   wired.route_build_through_partition();
+   constexpr double gib = 1024.0 * 1024.0 * 1024.0;
+@@ -876,7 +933,7 @@ TEST_CASE("the [early_probe] line reports the Memory Admission reading of the de
+       CHECK(wired.asked_producer() == wired.build_concat);
+     });
+     CHECK_THAT(line, Catch::Matchers::ContainsSubstring("closed verdict=memory_refused"));
+-    CHECK_THAT(line, Catch::Matchers::EndsWith(reading(0, 3 * bytes / gib, 2 * bytes / gib)));
++    CHECK_THAT(line, Catch::Matchers::EndsWith(reading(0, demand / gib, 2 * bytes / gib)));
+   }
+ 
+   SECTION("an activation shows a demand within that room")
+@@ -885,11 +942,11 @@ TEST_CASE("the [early_probe] line reports the Memory Admission reading of the de
+     wired.complete_build_layout();
+     auto const line = line_of([&] {
+       op::wire_early_probe_activation(
+-        graph.all_pipelines(), gpu.spaces(gpu.used() + 3 * bytes), &gpu.stats);
++        graph.all_pipelines(), gpu.spaces(gpu.used() + demand), &gpu.stats);
+       CHECK(wired.asked_producer() == wired.probe_concat);
+     });
+     CHECK_THAT(line, Catch::Matchers::ContainsSubstring("activated verdict=open"));
+-    CHECK_THAT(line, Catch::Matchers::EndsWith(reading(0, 3 * bytes / gib, 3 * bytes / gib)));
++    CHECK_THAT(line, Catch::Matchers::EndsWith(reading(0, demand / gib, demand / gib)));
+   }
+ 
+   SECTION("a GPU above its spill-stop threshold shows negative room")

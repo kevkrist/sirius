@@ -628,3 +628,4 @@ PR description drafts: `notes/xfer_pr_descriptions/{1,2,3}.md`. Reproduce the sp
 
   q21 arm medians 1243.2 now vs 1237.1 in round 1, main 1424.4 vs 1429.8: the 11 ms smaller delta is half main moving, half the arm (within the +-10 ms noise of this protocol; one ABBA block, not two as in round 1).
 - Stack3: 25 x build rc=0 (section "Round 2 / stack3 per-commit builds"); unit gates 753 + 27 fault (2569 head), 777 + 26 (2570 head).
+- Full `pixi run make test` on prod/stack3-2570-on-xfer 6a613171 (wt-stack3): rc=0 (8 shards of 816 cases, 1 failed as expected = pre-existing; context, cuda_fault, fault_mgpu, multi_gpu 170, late_mat). ALL GATES IN (08:54).
