@@ -1,0 +1,20 @@
+feat(partition): record the bytes and rows a PARTITION's tasks routed
+
+sirius_physical_partition keeps a routing record: the inputs its tasks
+claimed, the inputs whose whole output is deposited, and the bytes and rows
+deposited into each destination. A batch's size is added before the batch
+becomes visible downstream and its input counts as routed after the whole
+output is deposited, so the record is never behind what a downstream
+repository shows. It does not change with what later happens to a routed
+batch: a consumer claiming it, a move to another memory tier, or a lock held
+on it. A size that cannot be read counts as the largest value.
+
+The bytes are landed_size_in_bytes of the batch: its decoded size with every
+STRING column counted with 64-bit offsets. cuCascade gives a STRING column
+64-bit offsets when it brings a batch back from host memory or disk, so a
+batch that was spilled comes back four bytes per row and STRING column larger
+than it left; the record holds that size from the start.
+
+The first reader is Early Probe Activation, which takes Build Layout
+Completion and the build's size from the record of a hash join's build
+PARTITION.

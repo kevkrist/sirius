@@ -1,0 +1,28 @@
+feat(hash-join): decide Early Probe Activation and its Memory Admission
+
+Add the pure decisions of Early Probe Activation (issue #1825), with no
+caller yet:
+
+- decide_activation: a join may name its probe producer before its build is
+  deposited when it is eligible, its build layout is complete, its own
+  publication session is Terminal, no Started Consumer waits on a pending
+  Channel, and Memory Admission holds. The verdict names the first condition
+  that fails.
+- admits_build_progress: Memory Admission. With the memory the build still
+  needs set aside, every GPU must stay at or below the usage at which its
+  spilling stops, which leaves the whole band up to the spill trigger for
+  early probe output.
+- build_partition_demand: what one build partition needs on its GPU from its
+  landing until its hash table is built. Its batches land, the build CONCAT
+  writes them into one table of the same size, and the join builds a hash
+  table that costs BUILD_PROBE_HASH_TABLE_BYTES_PER_ROW per row: the larger
+  of twice the bytes and the bytes plus the hash table. This is the cost
+  model that selects BUILD_PROBE, applied to a partition's own bytes and
+  rows. Where the bytes reside is not an input: idle build data is the first
+  to be spilled, so the landing is always charged.
+- charge_build_partition: charges that demand to the GPU the partition is
+  placed on, or to every GPU when it is unpinned.
+- deciding_gpu: the GPU with the least room left once its demand is set
+  aside, whose reading the log line reports.
+- early_probe_mode: the internal ablation control (off, filter_joins,
+  all_joins).
