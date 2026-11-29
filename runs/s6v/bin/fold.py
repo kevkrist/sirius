@@ -75,6 +75,9 @@ for i, c in enumerate(commits):
                 if r.returncode < 0 or r.returncode > 127:
                     sys.exit(f"merge-file failed for {path} at {keys[i]}")
                 content = r.stdout
+        override = cfg.get("override", {}).get(keys[i], {}).get(path)
+        if override:
+            content = open(override, "rb").read()
         if content is None:
             subprocess.run(["git", "update-index", "--force-remove", path], env=env_index, check=True)
             continue
