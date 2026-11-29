@@ -1,0 +1,59 @@
+# HEAD c4f2ccc4b5ce5b40b929c932424105bed8a0267e branch prod/s6
+diff --git a/src/op/sirius_physical_partition.hpp b/src/op/sirius_physical_partition.hpp
+index 4103f435..6bb5d4dd 100644
+--- a/src/op/sirius_physical_partition.hpp
++++ b/src/op/sirius_physical_partition.hpp
+@@ -92,20 +92,34 @@ class sirius_physical_partition : public sirius_physical_operator {
+   /**
+    * @brief What this operator's tasks have claimed and routed so far
+    *
+-   * A claim is recorded when a task is given its input, an output batch's bytes before the batch is
+-   * deposited downstream, and the input as routed after its whole output is deposited. The record
+-   * is therefore never behind what a downstream repository shows, and it does not change with what
+-   * later happens to a routed batch: a consumer claiming it, a move to another memory tier, or a
+-   * lock held on it.
++   * A claim is recorded when a task is given its input, an output batch's size before the batch is
++   * deposited downstream, and the input as routed after its whole output is deposited. The record is therefore never behind what a downstream repository shows, and it does not change with what later happens to a routed batch: a consumer claiming it, a move to another memory tier, or a lock held on it.
+    */
+   struct routing_record {
+     /**
+-     * @brief Decoded bytes routed to each destination
++     * @brief The batches routed to one destination, added up
+      *
+-     * A destination past the end received none. Sums saturate, and a routed batch whose size cannot
+-     * be read counts as the largest size.
++     * Sums saturate, and a size that cannot be read counts as the largest value.
+      */
+-    std::vector<std::size_t> bytes_per_destination;
++    struct routed_total {
++      /**
++       * @brief Decoded bytes, each batch counted as a table whose columns share no buffer
++       *
++       * This is the size a batch has in GPU memory after a move to host memory and back, and at least its size before.
++       */
++      std::size_t bytes = 0;
++      /**
++       * @brief Rows
++       */
++      std::size_t rows = 0;
++
++      [[nodiscard]] bool operator==(routed_total const&) const = default;
++    };
++
++    /**
++     * @brief What each destination received; a destination past the end received nothing
++     */
++    std::vector<routed_total> destinations;
+     /**
+      * @brief Inputs that tasks have claimed
+      */
+@@ -118,8 +132,7 @@ class sirius_physical_partition : public sirius_physical_operator {
+     /**
+      * @brief Whether every claimed input has been routed
+      *
+-     * Once the operator's pipeline has finished this no longer changes, and it stays false if a
+-     * task failed or was abandoned before its deposit.
++     * Once the operator's pipeline has finished this no longer changes, and it stays false if a task failed or was abandoned before its deposit.
+      */
+     [[nodiscard]] bool input_routed() const noexcept { return claimed_inputs == routed_inputs; }
+   };

@@ -38,10 +38,18 @@ index 6eb00510..2ceb70c7 100644
    if (auto const decider = deciding_gpu(headroom, demand)) {
      _measured.decider = deciding_reading{.gpu_id       = gpu_ids[*decider],
 diff --git a/src/op/sirius_physical_hash_join.cpp b/src/op/sirius_physical_hash_join.cpp
-index 14c42da0..ccef7106 100644
+index 14c42da0..a3df053b 100644
 --- a/src/op/sirius_physical_hash_join.cpp
 +++ b/src/op/sirius_physical_hash_join.cpp
-@@ -2379,6 +2379,15 @@ std::unique_ptr<operator_data> sirius_physical_hash_join::execute(const operator
+@@ -70,6 +70,7 @@
+ #include <unordered_map>
+ #include <unordered_set>
+ 
++namespace sirius::op { std::string r3_describe(cucascade::idata_representation const* data); }
+ namespace sirius {
+ namespace op {
+ 
+@@ -2379,6 +2380,15 @@ std::unique_ptr<operator_data> sirius_physical_hash_join::execute(const operator
            std::to_string(this->get_operator_id()));
        }
        auto const& build_batch_ro = input_batches[1];
@@ -57,10 +65,11 @@ index 14c42da0..ccef7106 100644
        auto build_keys_result =
          prepare_join_keys(build_batch_ro, right_key_col_indices, _hash_key_types, stream);
        cudf::table_view build_keys = build_keys_result.keys;
-@@ -2432,6 +2441,26 @@ std::unique_ptr<operator_data> sirius_physical_hash_join::execute(const operator
+@@ -2432,6 +2442,27 @@ std::unique_ptr<operator_data> sirius_physical_hash_join::execute(const operator
          }
          stream.sync();  // Ensure the hash table is fully built before we allow any probe
                          // batches to proceed.
++        SIRIUS_LOG_INFO("[r3_dbg] build join {} partition {} {}", this->get_operator_id(), partition, r3_describe(build_batch_ro.get_data()));
 +        SIRIUS_LOG_INFO(
 +          "[r2_dbg] build join {} partition {} gpu {} placed_on {} build_decoded_bytes {} "
 +          "build_rows {} kind {} join_type {} stream_alloc_before {} stream_alloc_after {} "
@@ -84,3 +93,42 @@ index 14c42da0..ccef7106 100644
          if (filtered_table) {
            slot.filtered_table  = std::move(filtered_table);
            slot.correlated_mark = std::move(correlated_mark);
+diff --git a/src/op/sirius_physical_partition.cpp b/src/op/sirius_physical_partition.cpp
+index 2dcf5712..b0d3186f 100644
+--- a/src/op/sirius_physical_partition.cpp
++++ b/src/op/sirius_physical_partition.cpp
+@@ -248,6 +248,26 @@ std::unique_ptr<operator_data> sirius_physical_partition::execute(const operator
+   return result;
+ }
+ 
++std::string r3_describe(cucascade::idata_representation const* data)
++{
++  if (data == nullptr) { return "null"; }
++  auto const* gpu = dynamic_cast<cucascade::gpu_table_representation const*>(data);
++  if (gpu == nullptr) { return "not_gpu_table size=" + std::to_string(data->get_size_in_bytes()); }
++  auto const view = gpu->get_table_view();
++  std::string out = "rows=" + std::to_string(view.num_rows()) +
++                    " recorded=" + std::to_string(data->get_uncompressed_data_size_in_bytes()) +
++                    " cols=[";
++  for (auto const& col : view) {
++    out += std::to_string(static_cast<int>(col.type().id())) + ":" +
++           std::to_string(col.head<std::uint8_t>() != nullptr
++                            ? reinterpret_cast<std::uintptr_t>(col.head<std::uint8_t>()) % 1000003
++                            : 0) +
++           ":off" + std::to_string(col.offset()) + ":nm" + std::to_string(col.nullable()) +
++           ":ch" + std::to_string(col.num_children()) + " ";
++  }
++  return out + "]";
++}
++
+ void sirius_physical_partition::sink(operator_data const& input_data, ::cuda::stream_ref)
+ {
+   nvtx_scoped_range nvtx_range{"sirius_physical_partition::sink"};
+@@ -268,6 +288,7 @@ void sirius_physical_partition::sink(operator_data const& input_data, ::cuda::st
+     auto const reader = batches[i]->to_read_only();
+     if (auto const* data = reader.get_data()) {
+       sizes[i] = data->get_uncompressed_data_size_in_bytes();
++      SIRIUS_LOG_INFO("[r3_dbg] sink partition_op {} dest {} {}", get_operator_id(), destinations[i], r3_describe(data));
+     }
+   }
+   {
