@@ -1,0 +1,1292 @@
+[2026-11-29 01:58:34.164] [info] [sirius_context.cpp:369] QueryBegin: instance=0x790fd1596db0 connection=1 query=15 SQL: select l.l_orderkey, sum(l.l_extendedprice * (1 - l.l_discount)) as revenue, o.o_orderdate, o.o_shippriority from customer c, orders o, lineitem l where c.c_mktsegment = 'HOUSEHOLD' and c.c_custkey = o.o_custkey and l.l_orderkey = o.o_orderkey and o.o_orderdate < date '1995-03-25' and l.l_shipdate > date '1995-03-25' group by l.l_orderkey, o.o_orderdate, o.o_shippriority order by revenue desc, o.o_orderdate limit 10
+[2026-11-29 01:58:34.202] [info] [sirius_plan_comparison_join.cpp:842] [sirius_plan_comparison_join] Wired hash join with 1 dynamic-filter probe target(s) (1 scan-bound, 0 join-edge; evidence=filtered; build est 29999970 rows).
+[2026-11-29 01:58:34.202] [info] [sirius_plan_comparison_join.cpp:842] [sirius_plan_comparison_join] Wired hash join with 1 dynamic-filter probe target(s) (1 scan-bound, 0 join-edge; evidence=filtered; build est 59999918 rows).
+[2026-11-29 01:58:34.202] [info] [sirius_context.cpp:2311] Transparent execution: Sirius physical plan generated successfully
+[2026-11-29 01:58:34.202] [info] [sirius_context.cpp:2349] Transparent execution: physical plan replaced with GPU operator
+[2026-11-29 01:58:34.202] [info] [physical_sirius_execution.cpp:260] Transparent GPU execution: executing query
+[2026-11-29 01:58:34.202] [info] [sirius_context.cpp:794] [window] begin instance=0x790fd1596db0 connection=1 window=5 query=15 outcome=-
+[2026-11-29 01:58:34.202] [info] [sirius_context.cpp:292] [host_pool] HOST:0 QueryBegin instance=0x790fd1596db0 connection=1 window=5 query=15 allocated=72858206208 bytes peak=72858206208 bytes free_blocks=88
+[2026-11-29 01:58:34.202] [info] [sirius_context.cpp:307] [gpu_pool] GPU:0 QueryBegin instance=0x790fd1596db0 connection=1 window=5 query=15 allocated=0 bytes peak=6750416384 bytes reserved=0 bytes
+[2026-11-29 01:58:34.202] [info] [sirius_context.cpp:307] [gpu_pool] GPU:1 QueryBegin instance=0x790fd1596db0 connection=1 window=5 query=15 allocated=0 bytes peak=7815442480 bytes reserved=0 bytes
+[2026-11-29 01:58:34.202] [info] [sirius_context.cpp:307] [gpu_pool] GPU:2 QueryBegin instance=0x790fd1596db0 connection=1 window=5 query=15 allocated=0 bytes peak=5285544192 bytes reserved=0 bytes
+[2026-11-29 01:58:34.202] [info] [sirius_context.cpp:307] [gpu_pool] GPU:3 QueryBegin instance=0x790fd1596db0 connection=1 window=5 query=15 allocated=0 bytes peak=5285542656 bytes reserved=0 bytes
+[2026-11-29 01:58:34.202] [info] [sirius_context.cpp:605] QueryBegin: transparent_execution
+[2026-11-29 01:58:34.202] [info] [physical_sirius_execution.cpp:355] Transparent execution: reusing finalize-validated Sirius plan
+[2026-11-29 01:58:34.202] [info] [sirius_engine.cpp:394] [gpu_alloc] query allocated 4 GPU(s): [0, 1, 2, 3]
+[2026-11-29 01:58:34.203] [info] [sirius_engine.cpp:446] Query Plan:
+=== Pipeline Overview ===
+Pipeline #0: GPU_SCAN (id=0) -> FILTER (id=1)
+  Output: -> PARTITION [port: default, barrier: FULL]
+Pipeline #1: PARTITION (id=2)
+  Input: <- Pipeline #0 [on: PARTITION (id=2), port: default, barrier: FULL]
+  Dependencies: Pipeline #0
+  Output: -> CONCAT [port: default, barrier: PARTIAL]
+Pipeline #2: CONCAT (id=3)
+  Input: <- Pipeline #1 [on: CONCAT (id=3), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #1
+  Output: -> HASH_JOIN [port: build, barrier: PARTIAL]
+Pipeline #3: GPU_SCAN (id=4) -> DYNAMIC_FILTER (id=5)
+  Output: -> PARTITION [port: default, barrier: PARTIAL]
+Pipeline #4: PARTITION (id=6)
+  Input: <- Pipeline #3 [on: PARTITION (id=6), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #3
+  Output: -> CONCAT [port: default, barrier: PARTIAL]
+Pipeline #5: CONCAT (id=7)
+  Input: <- Pipeline #4 [on: CONCAT (id=7), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #4
+  Output: -> HASH_JOIN [port: default, barrier: PARTIAL]
+Pipeline #6: HASH_JOIN (id=8)
+  Input: <- Pipeline #2 [on: HASH_JOIN (id=8), port: build, barrier: PARTIAL]
+  Input: <- Pipeline #5 [on: HASH_JOIN (id=8), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #2, Pipeline #5
+  Output: -> PARTITION [port: default, barrier: FULL]
+Pipeline #7: PARTITION (id=9)
+  Input: <- Pipeline #6 [on: PARTITION (id=9), port: default, barrier: FULL]
+  Dependencies: Pipeline #6
+  Output: -> CONCAT [port: default, barrier: PARTIAL]
+Pipeline #8: CONCAT (id=10)
+  Input: <- Pipeline #7 [on: CONCAT (id=10), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #7
+  Output: -> HASH_JOIN [port: build, barrier: PARTIAL]
+Pipeline #9: GPU_SCAN (id=11) -> DYNAMIC_FILTER (id=12)
+  Output: -> PARTITION [port: default, barrier: PARTIAL]
+Pipeline #10: PARTITION (id=13)
+  Input: <- Pipeline #9 [on: PARTITION (id=13), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #9
+  Output: -> CONCAT [port: default, barrier: PARTIAL]
+Pipeline #11: CONCAT (id=14)
+  Input: <- Pipeline #10 [on: CONCAT (id=14), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #10
+  Output: -> HASH_JOIN [port: default, barrier: PARTIAL]
+Pipeline #12: HASH_JOIN (id=15) -> PROJECTION (id=16) -> HASH_GROUP_BY (id=17)
+  Input: <- Pipeline #8 [on: HASH_JOIN (id=15), port: build, barrier: PARTIAL]
+  Input: <- Pipeline #11 [on: HASH_JOIN (id=15), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #8, Pipeline #11
+  Output: -> PARTITION [port: default, barrier: FULL]
+Pipeline #13: PARTITION (id=18)
+  Input: <- Pipeline #12 [on: PARTITION (id=18), port: default, barrier: FULL]
+  Dependencies: Pipeline #12
+  Output: -> MERGE_GROUP_BY [port: default, barrier: FULL]
+Pipeline #14: MERGE_GROUP_BY (id=19) -> PROJECTION (id=20) -> PROJECTION (id=21) -> TOP_N (id=22)
+  Input: <- Pipeline #13 [on: MERGE_GROUP_BY (id=19), port: default, barrier: FULL]
+  Dependencies: Pipeline #13
+  Output: -> MERGE_TOP_N [port: default, barrier: FULL]
+Pipeline #15: MERGE_TOP_N (id=23) -> RESULT_COLLECTOR (id=24)
+  Input: <- Pipeline #14 [on: MERGE_TOP_N (id=23), port: default, barrier: FULL]
+  Dependencies: Pipeline #14
+
+=== Query Plan DAG ===
+┌──────────────────────────┐                                                        
+│ Pipeline #15             │                                                        
+│ RESULT_COLLECTOR (id=24) │                                                        
+│ MERGE_TOP_N (id=23)      │                                                        
+│ Input(#14): FULL         │                                                        
+└────────────┬─────────────┘                                                        
+             │                                                                      
+┌──────────────────────────┐                                                        
+│ Pipeline #14             │                                                        
+│ TOP_N (id=22)            │                                                        
+│ PROJECTION (id=21)       │                                                        
+│ PROJECTION (id=20)       │                                                        
+│ MERGE_GROUP_BY (id=19)   │                                                        
+│ Input(#13): FULL         │                                                        
+└────────────┬─────────────┘                                                        
+             │                                                                      
+┌──────────────────────────┐                                                        
+│ Pipeline #13             │                                                        
+│ PARTITION (id=18)        │                                                        
+│ Input(#12): FULL         │                                                        
+└────────────┬─────────────┘                                                        
+             │                                                                      
+┌──────────────────────────┐                                                        
+│ Pipeline #12             │                                                        
+│ HASH_GROUP_BY (id=17)    │                                                        
+│ PROJECTION (id=16)       │                                                        
+│ HASH_JOIN (id=15)        │                                                        
+│   type: INNER            │                                                        
+│ Input(#8): PARTIAL       │                                                        
+│ Input(#11): PARTIAL      │                                                        
+└────────────┬─────────────┘                                                        
+             ┌───────────────────────────────────────────────────────┐              
+             │                                                       │              
+┌──────────────────────────┐                            ┌──────────────────────────┐
+│ Pipeline #8              │                            │ Pipeline #11             │
+│ CONCAT (id=10)           │                            │ CONCAT (id=14)           │
+│ Input(#7): PARTIAL       │                            │ Input(#10): PARTIAL      │
+└────────────┬─────────────┘                            └────────────┬─────────────┘
+             │                                                       │              
+┌──────────────────────────┐                            ┌──────────────────────────┐
+│ Pipeline #7              │                            │ Pipeline #10             │
+│ PARTITION (id=9)         │                            │ PARTITION (id=13)        │
+│ Input(#6): FULL          │                            │ Input(#9): PARTIAL       │
+└────────────┬─────────────┘                            └────────────┬─────────────┘
+             │                                                       │              
+┌──────────────────────────┐                            ┌──────────────────────────┐
+│ Pipeline #6              │                            │ Pipeline #9              │
+│ HASH_JOIN (id=8)         │                            │ DYNAMIC_FILTER (id=12)   │
+│   type: INNER            │                            │ GPU_SCAN (id=11)         │
+│ Input(#2): PARTIAL       │                            │                          │
+│ Input(#5): PARTIAL       │                            │                          │
+└────────────┬─────────────┘                            └──────────────────────────┘
+             ┌───────────────────────────┐                                          
+             │                           │                                          
+┌──────────────────────────┐┌──────────────────────────┐                            
+│ Pipeline #2              ││ Pipeline #5              │                            
+│ CONCAT (id=3)            ││ CONCAT (id=7)            │                            
+│ Input(#1): PARTIAL       ││ Input(#4): PARTIAL       │                            
+└────────────┬─────────────┘└────────────┬─────────────┘                            
+             │                           │                                          
+┌──────────────────────────┐┌──────────────────────────┐                            
+│ Pipeline #1              ││ Pipeline #4              │                            
+│ PARTITION (id=2)         ││ PARTITION (id=6)         │                            
+│ Input(#0): FULL          ││ Input(#3): PARTIAL       │                            
+└────────────┬─────────────┘└────────────┬─────────────┘                            
+             │                           │                                          
+┌──────────────────────────┐┌──────────────────────────┐                            
+│ Pipeline #0              ││ Pipeline #3              │                            
+│ FILTER (id=1)            ││ DYNAMIC_FILTER (id=5)    │                            
+│ GPU_SCAN (id=0)          ││ GPU_SCAN (id=4)          │                            
+└──────────────────────────┘└──────────────────────────┘                            
+
+[2026-11-29 01:58:34.203] [info] [sirius_engine.cpp:263] query 5 telemetry_query=01a2250685da752dacacc9371fc96d25
+[2026-11-29 01:58:34.203] [info] [sirius_scan_manager.cpp:1648] [sirius_scan_manager] cache summary: fs_cache: global[reads=21788 hits=0 h2d=0 miss=60861 evictions=0] last_cycle[reads=21788 hits=0 h2d=0 miss=60861 evictions=0]
+[2026-11-29 01:58:34.203] [info] [sirius_scan_manager.cpp:4511] [sirius_scan_manager] assigned pinned entry 'customer' to operator '0'
+[2026-11-29 01:58:34.203] [info] [sirius_scan_manager.cpp:4511] [sirius_scan_manager] assigned pinned entry 'orders' to operator '4'
+[2026-11-29 01:58:34.203] [info] [sirius_scan_manager.cpp:4511] [sirius_scan_manager] assigned pinned entry 'lineitem' to operator '11'
+[2026-11-29 01:58:34.203] [info] [sirius_scan_manager.cpp:947] [late-mat] operator 0: not deferring — the pinned entry is not device-resident
+[2026-11-29 01:58:34.203] [info] [sirius_scan_manager.cpp:947] [late-mat] operator 4: not deferring — the pinned entry is not device-resident
+[2026-11-29 01:58:34.203] [info] [sirius_scan_manager.cpp:947] [late-mat] operator 11: not deferring — the pinned entry is not device-resident
+[2026-11-29 01:58:34.221] [info] [dynamic_filter_publisher.cpp:1097] [dynamic_filter_publication_session] construction started: 1 key(s), 1 batch(es) on 4 GPU(s).
+[2026-11-29 01:58:34.224] [info] [dynamic_filter_publisher.cpp:751] [dynamic_filter_publication_session] constructed filters published (Bloom arrays: peer copies and pinned HOST memory): 1 filter(s) pushed to 1 target(s), 2.8 ms after the final contribution.
+[2026-11-29 01:58:34.224] [info] [early_probe_activation.cpp:269] [early_probe] join 8 activated verdict=open evaluations=1 filter_plan=true started_consumers=1 pending_channels=0 demand_gib=0.335 headroom_gib=8.773
+[2026-11-29 01:58:34.320] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:0] memory pressure: requesting downgrade of 3367799691 bytes (monitor request #1)
+[2026-11-29 01:58:34.320] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:3] memory pressure: requesting downgrade of 3607828183 bytes (monitor request #1)
+[2026-11-29 01:58:34.320] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:0] request done: 0 batches, 0 bytes in 0.01 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:34.320] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:3] request done: 0 batches, 0 bytes in 0.01 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:34.330] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:0] memory pressure: requesting downgrade of 3367799691 bytes (monitor request #2)
+[2026-11-29 01:58:34.330] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:3] memory pressure: requesting downgrade of 3607828183 bytes (monitor request #2)
+[2026-11-29 01:58:34.330] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:0] request done: 0 batches, 0 bytes in 0.00 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:34.330] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:3] request done: 0 batches, 0 bytes in 0.00 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:34.335] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:1] memory pressure: requesting downgrade of 3655604875 bytes (monitor request #1)
+[2026-11-29 01:58:34.340] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:3] memory pressure: requesting downgrade of 3895760343 bytes (monitor request #3)
+[2026-11-29 01:58:34.429] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:1] request done: 1 batches, 287804535 bytes in 93.94 ms (2921.8 MB/s), satisfied=true | to_host: 1/287804535 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:34.434] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:3] request done: 1 batches, 287931600 bytes in 93.35 ms (2941.4 MB/s), satisfied=true | to_host: 1/287931600 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:34.435] [warning] [sirius_physical_hash_join.cpp:1332] In sirius_physical_hash_join:get_next_task_input_data_for_build_probe: no schedulable partition (build/probe already drained) in operator 8
+[2026-11-29 01:58:34.435] [warning] [sirius_physical_hash_join.cpp:1332] In sirius_physical_hash_join:get_next_task_input_data_for_build_probe: no schedulable partition (build/probe already drained) in operator 8
+[2026-11-29 01:58:34.441] [warning] [sirius_physical_hash_join.cpp:1332] In sirius_physical_hash_join:get_next_task_input_data_for_build_probe: no schedulable partition (build/probe already drained) in operator 8
+[2026-11-29 01:58:34.457] [info] [dynamic_filter_publisher.cpp:1097] [dynamic_filter_publication_session] construction started: 1 key(s), 4 batch(es) on 4 GPU(s).
+[2026-11-29 01:58:34.478] [info] [dynamic_filter_publisher.cpp:751] [dynamic_filter_publication_session] constructed filters published (Bloom arrays: peer copies and pinned HOST memory): 1 filter(s) pushed to 1 target(s), 20.0 ms after the final contribution.
+[2026-11-29 01:58:34.478] [info] [early_probe_activation.cpp:269] [early_probe] join 15 closed verdict=memory_refused evaluations=1 filter_plan=true started_consumers=1 pending_channels=0 demand_gib=11.872 headroom_gib=8.077
+[2026-11-29 01:58:34.733] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:0] memory pressure: requesting downgrade of 4059561242 bytes (monitor request #3)
+[2026-11-29 01:58:34.832] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:1] memory pressure: requesting downgrade of 6217630170 bytes (monitor request #2)
+[2026-11-29 01:58:34.832] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:2] memory pressure: requesting downgrade of 6217524564 bytes (monitor request #1)
+[2026-11-29 01:58:34.832] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:3] memory pressure: requesting downgrade of 6217847718 bytes (monitor request #4)
+[2026-11-29 01:58:35.966] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:0] request done: 1 batches, 2205903210 bytes in 1233.42 ms (1705.6 MB/s), satisfied=true | to_host: 1/2205903210 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:35.966] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:3] request done: 1 batches, 2205903210 bytes in 1133.78 ms (1855.5 MB/s), satisfied=true | to_host: 1/2205903210 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:35.966] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:1] request done: 1 batches, 2205903210 bytes in 1133.79 ms (1855.5 MB/s), satisfied=true | to_host: 1/2205903210 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:36.005] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:2] request done: 1 batches, 2205903210 bytes in 1172.85 ms (1793.7 MB/s), satisfied=true | to_host: 1/2205903210 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:36.011] [warning] [sirius_physical_hash_join.cpp:1332] In sirius_physical_hash_join:get_next_task_input_data_for_build_probe: no schedulable partition (build/probe already drained) in operator 15
+[2026-11-29 01:58:36.011] [warning] [sirius_physical_hash_join.cpp:1332] In sirius_physical_hash_join:get_next_task_input_data_for_build_probe: no schedulable partition (build/probe already drained) in operator 15
+[2026-11-29 01:58:36.011] [warning] [sirius_physical_hash_join.cpp:1332] In sirius_physical_hash_join:get_next_task_input_data_for_build_probe: no schedulable partition (build/probe already drained) in operator 15
+[2026-11-29 01:58:36.177] [info] [readahead_scan_manager.cpp:159] [readahead] issued=0[prefetched=0 wait_for_prefetch=0] skipped=0[memory_pressure=0 fell_behind=0 nothing_to_issue=0] candidates=0[dropped_expired=0 dropped_fell_behind=0] operators_drained=3 pacing[memory_retries=0 idle_polls=2 gate_timeouts=0] executor_reads=0[borrowed=0]
+[2026-11-29 01:58:36.177] [info] [sirius_context.cpp:659] QueryEnd
+[2026-11-29 01:58:36.177] [info] [readahead_scan_manager.cpp:159] [readahead] issued=0[prefetched=0 wait_for_prefetch=0] skipped=0[memory_pressure=0 fell_behind=0 nothing_to_issue=0] candidates=0[dropped_expired=0 dropped_fell_behind=0] operators_drained=3 pacing[memory_retries=0 idle_polls=2 gate_timeouts=0] executor_reads=0[borrowed=0]
+[2026-11-29 01:58:36.177] [info] [sirius_context.cpp:292] [host_pool] HOST:0 QueryEnd instance=0x790fd1596db0 connection=1 window=5 query=15 allocated=72859254784 bytes peak=81684070400 bytes free_blocks=8791
+[2026-11-29 01:58:36.177] [info] [sirius_context.cpp:307] [gpu_pool] GPU:0 QueryEnd instance=0x790fd1596db0 connection=1 window=5 query=15 allocated=0 bytes peak=15830501528 bytes reserved=0 bytes
+[2026-11-29 01:58:36.177] [info] [sirius_context.cpp:307] [gpu_pool] GPU:1 QueryEnd instance=0x790fd1596db0 connection=1 window=5 query=15 allocated=0 bytes peak=15843103506 bytes reserved=0 bytes
+[2026-11-29 01:58:36.177] [info] [sirius_context.cpp:307] [gpu_pool] GPU:2 QueryEnd instance=0x790fd1596db0 connection=1 window=5 query=15 allocated=0 bytes peak=15843709316 bytes reserved=0 bytes
+[2026-11-29 01:58:36.177] [info] [sirius_context.cpp:307] [gpu_pool] GPU:3 QueryEnd instance=0x790fd1596db0 connection=1 window=5 query=15 allocated=0 bytes peak=15843887470 bytes reserved=0 bytes
+[2026-11-29 01:58:36.177] [info] [sirius_context.cpp:794] [window] end instance=0x790fd1596db0 connection=1 window=5 query=15 outcome=ok
+[2026-11-29 01:58:36.177] [info] [physical_sirius_execution.cpp:613] Transparent GPU execution: query completed
+[2026-11-29 01:58:36.179] [info] [sirius_context.cpp:369] QueryBegin: instance=0x790fd1596db0 connection=1 query=16 SQL: SET gpu_execution = true;
+[2026-11-29 01:58:36.180] [info] [sirius_context.cpp:369] QueryBegin: instance=0x790fd1596db0 connection=1 query=17 SQL: select l.l_orderkey, sum(l.l_extendedprice * (1 - l.l_discount)) as revenue, o.o_orderdate, o.o_shippriority from customer c, orders o, lineitem l where c.c_mktsegment = 'HOUSEHOLD' and c.c_custkey = o.o_custkey and l.l_orderkey = o.o_orderkey and o.o_orderdate < date '1995-03-25' and l.l_shipdate > date '1995-03-25' group by l.l_orderkey, o.o_orderdate, o.o_shippriority order by revenue desc, o.o_orderdate limit 10
+[2026-11-29 01:58:36.189] [info] [sirius_plan_comparison_join.cpp:842] [sirius_plan_comparison_join] Wired hash join with 1 dynamic-filter probe target(s) (1 scan-bound, 0 join-edge; evidence=filtered; build est 29999970 rows).
+[2026-11-29 01:58:36.189] [info] [sirius_plan_comparison_join.cpp:842] [sirius_plan_comparison_join] Wired hash join with 1 dynamic-filter probe target(s) (1 scan-bound, 0 join-edge; evidence=filtered; build est 59999918 rows).
+[2026-11-29 01:58:36.190] [info] [sirius_context.cpp:2311] Transparent execution: Sirius physical plan generated successfully
+[2026-11-29 01:58:36.190] [info] [sirius_context.cpp:2349] Transparent execution: physical plan replaced with GPU operator
+[2026-11-29 01:58:36.190] [info] [physical_sirius_execution.cpp:260] Transparent GPU execution: executing query
+[2026-11-29 01:58:36.190] [info] [sirius_context.cpp:794] [window] begin instance=0x790fd1596db0 connection=1 window=7 query=17 outcome=-
+[2026-11-29 01:58:36.190] [info] [sirius_context.cpp:292] [host_pool] HOST:0 QueryBegin instance=0x790fd1596db0 connection=1 window=7 query=17 allocated=72859254784 bytes peak=81684070400 bytes free_blocks=8791
+[2026-11-29 01:58:36.190] [info] [sirius_context.cpp:307] [gpu_pool] GPU:0 QueryBegin instance=0x790fd1596db0 connection=1 window=7 query=17 allocated=0 bytes peak=15830501528 bytes reserved=0 bytes
+[2026-11-29 01:58:36.190] [info] [sirius_context.cpp:307] [gpu_pool] GPU:1 QueryBegin instance=0x790fd1596db0 connection=1 window=7 query=17 allocated=0 bytes peak=15843103506 bytes reserved=0 bytes
+[2026-11-29 01:58:36.190] [info] [sirius_context.cpp:307] [gpu_pool] GPU:2 QueryBegin instance=0x790fd1596db0 connection=1 window=7 query=17 allocated=0 bytes peak=15843709316 bytes reserved=0 bytes
+[2026-11-29 01:58:36.190] [info] [sirius_context.cpp:307] [gpu_pool] GPU:3 QueryBegin instance=0x790fd1596db0 connection=1 window=7 query=17 allocated=0 bytes peak=15843887470 bytes reserved=0 bytes
+[2026-11-29 01:58:36.190] [info] [sirius_context.cpp:605] QueryBegin: transparent_execution
+[2026-11-29 01:58:36.190] [info] [physical_sirius_execution.cpp:355] Transparent execution: reusing finalize-validated Sirius plan
+[2026-11-29 01:58:36.190] [info] [sirius_engine.cpp:394] [gpu_alloc] query allocated 4 GPU(s): [0, 1, 2, 3]
+[2026-11-29 01:58:36.190] [info] [sirius_engine.cpp:446] Query Plan:
+=== Pipeline Overview ===
+Pipeline #0: GPU_SCAN (id=0) -> FILTER (id=1)
+  Output: -> PARTITION [port: default, barrier: FULL]
+Pipeline #1: PARTITION (id=2)
+  Input: <- Pipeline #0 [on: PARTITION (id=2), port: default, barrier: FULL]
+  Dependencies: Pipeline #0
+  Output: -> CONCAT [port: default, barrier: PARTIAL]
+Pipeline #2: CONCAT (id=3)
+  Input: <- Pipeline #1 [on: CONCAT (id=3), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #1
+  Output: -> HASH_JOIN [port: build, barrier: PARTIAL]
+Pipeline #3: GPU_SCAN (id=4) -> DYNAMIC_FILTER (id=5)
+  Output: -> PARTITION [port: default, barrier: PARTIAL]
+Pipeline #4: PARTITION (id=6)
+  Input: <- Pipeline #3 [on: PARTITION (id=6), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #3
+  Output: -> CONCAT [port: default, barrier: PARTIAL]
+Pipeline #5: CONCAT (id=7)
+  Input: <- Pipeline #4 [on: CONCAT (id=7), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #4
+  Output: -> HASH_JOIN [port: default, barrier: PARTIAL]
+Pipeline #6: HASH_JOIN (id=8)
+  Input: <- Pipeline #2 [on: HASH_JOIN (id=8), port: build, barrier: PARTIAL]
+  Input: <- Pipeline #5 [on: HASH_JOIN (id=8), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #2, Pipeline #5
+  Output: -> PARTITION [port: default, barrier: FULL]
+Pipeline #7: PARTITION (id=9)
+  Input: <- Pipeline #6 [on: PARTITION (id=9), port: default, barrier: FULL]
+  Dependencies: Pipeline #6
+  Output: -> CONCAT [port: default, barrier: PARTIAL]
+Pipeline #8: CONCAT (id=10)
+  Input: <- Pipeline #7 [on: CONCAT (id=10), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #7
+  Output: -> HASH_JOIN [port: build, barrier: PARTIAL]
+Pipeline #9: GPU_SCAN (id=11) -> DYNAMIC_FILTER (id=12)
+  Output: -> PARTITION [port: default, barrier: PARTIAL]
+Pipeline #10: PARTITION (id=13)
+  Input: <- Pipeline #9 [on: PARTITION (id=13), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #9
+  Output: -> CONCAT [port: default, barrier: PARTIAL]
+Pipeline #11: CONCAT (id=14)
+  Input: <- Pipeline #10 [on: CONCAT (id=14), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #10
+  Output: -> HASH_JOIN [port: default, barrier: PARTIAL]
+Pipeline #12: HASH_JOIN (id=15) -> PROJECTION (id=16) -> HASH_GROUP_BY (id=17)
+  Input: <- Pipeline #8 [on: HASH_JOIN (id=15), port: build, barrier: PARTIAL]
+  Input: <- Pipeline #11 [on: HASH_JOIN (id=15), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #8, Pipeline #11
+  Output: -> PARTITION [port: default, barrier: FULL]
+Pipeline #13: PARTITION (id=18)
+  Input: <- Pipeline #12 [on: PARTITION (id=18), port: default, barrier: FULL]
+  Dependencies: Pipeline #12
+  Output: -> MERGE_GROUP_BY [port: default, barrier: FULL]
+Pipeline #14: MERGE_GROUP_BY (id=19) -> PROJECTION (id=20) -> PROJECTION (id=21) -> TOP_N (id=22)
+  Input: <- Pipeline #13 [on: MERGE_GROUP_BY (id=19), port: default, barrier: FULL]
+  Dependencies: Pipeline #13
+  Output: -> MERGE_TOP_N [port: default, barrier: FULL]
+Pipeline #15: MERGE_TOP_N (id=23) -> RESULT_COLLECTOR (id=24)
+  Input: <- Pipeline #14 [on: MERGE_TOP_N (id=23), port: default, barrier: FULL]
+  Dependencies: Pipeline #14
+
+=== Query Plan DAG ===
+┌──────────────────────────┐                                                        
+│ Pipeline #15             │                                                        
+│ RESULT_COLLECTOR (id=24) │                                                        
+│ MERGE_TOP_N (id=23)      │                                                        
+│ Input(#14): FULL         │                                                        
+└────────────┬─────────────┘                                                        
+             │                                                                      
+┌──────────────────────────┐                                                        
+│ Pipeline #14             │                                                        
+│ TOP_N (id=22)            │                                                        
+│ PROJECTION (id=21)       │                                                        
+│ PROJECTION (id=20)       │                                                        
+│ MERGE_GROUP_BY (id=19)   │                                                        
+│ Input(#13): FULL         │                                                        
+└────────────┬─────────────┘                                                        
+             │                                                                      
+┌──────────────────────────┐                                                        
+│ Pipeline #13             │                                                        
+│ PARTITION (id=18)        │                                                        
+│ Input(#12): FULL         │                                                        
+└────────────┬─────────────┘                                                        
+             │                                                                      
+┌──────────────────────────┐                                                        
+│ Pipeline #12             │                                                        
+│ HASH_GROUP_BY (id=17)    │                                                        
+│ PROJECTION (id=16)       │                                                        
+│ HASH_JOIN (id=15)        │                                                        
+│   type: INNER            │                                                        
+│ Input(#8): PARTIAL       │                                                        
+│ Input(#11): PARTIAL      │                                                        
+└────────────┬─────────────┘                                                        
+             ┌───────────────────────────────────────────────────────┐              
+             │                                                       │              
+┌──────────────────────────┐                            ┌──────────────────────────┐
+│ Pipeline #8              │                            │ Pipeline #11             │
+│ CONCAT (id=10)           │                            │ CONCAT (id=14)           │
+│ Input(#7): PARTIAL       │                            │ Input(#10): PARTIAL      │
+└────────────┬─────────────┘                            └────────────┬─────────────┘
+             │                                                       │              
+┌──────────────────────────┐                            ┌──────────────────────────┐
+│ Pipeline #7              │                            │ Pipeline #10             │
+│ PARTITION (id=9)         │                            │ PARTITION (id=13)        │
+│ Input(#6): FULL          │                            │ Input(#9): PARTIAL       │
+└────────────┬─────────────┘                            └────────────┬─────────────┘
+             │                                                       │              
+┌──────────────────────────┐                            ┌──────────────────────────┐
+│ Pipeline #6              │                            │ Pipeline #9              │
+│ HASH_JOIN (id=8)         │                            │ DYNAMIC_FILTER (id=12)   │
+│   type: INNER            │                            │ GPU_SCAN (id=11)         │
+│ Input(#2): PARTIAL       │                            │                          │
+│ Input(#5): PARTIAL       │                            │                          │
+└────────────┬─────────────┘                            └──────────────────────────┘
+             ┌───────────────────────────┐                                          
+             │                           │                                          
+┌──────────────────────────┐┌──────────────────────────┐                            
+│ Pipeline #2              ││ Pipeline #5              │                            
+│ CONCAT (id=3)            ││ CONCAT (id=7)            │                            
+│ Input(#1): PARTIAL       ││ Input(#4): PARTIAL       │                            
+└────────────┬─────────────┘└────────────┬─────────────┘                            
+             │                           │                                          
+┌──────────────────────────┐┌──────────────────────────┐                            
+│ Pipeline #1              ││ Pipeline #4              │                            
+│ PARTITION (id=2)         ││ PARTITION (id=6)         │                            
+│ Input(#0): FULL          ││ Input(#3): PARTIAL       │                            
+└────────────┬─────────────┘└────────────┬─────────────┘                            
+             │                           │                                          
+┌──────────────────────────┐┌──────────────────────────┐                            
+│ Pipeline #0              ││ Pipeline #3              │                            
+│ FILTER (id=1)            ││ DYNAMIC_FILTER (id=5)    │                            
+│ GPU_SCAN (id=0)          ││ GPU_SCAN (id=4)          │                            
+└──────────────────────────┘└──────────────────────────┘                            
+
+[2026-11-29 01:58:36.190] [info] [sirius_engine.cpp:263] query 7 telemetry_query=01a225068d9e7351a331274ef5785636
+[2026-11-29 01:58:36.190] [info] [sirius_scan_manager.cpp:1648] [sirius_scan_manager] cache summary: fs_cache: global[reads=21788 hits=0 h2d=0 miss=60861 evictions=0] last_cycle[reads=0 hits=0 h2d=0 miss=0 evictions=0]
+[2026-11-29 01:58:36.191] [info] [sirius_scan_manager.cpp:4511] [sirius_scan_manager] assigned pinned entry 'customer' to operator '0'
+[2026-11-29 01:58:36.191] [info] [sirius_scan_manager.cpp:4511] [sirius_scan_manager] assigned pinned entry 'orders' to operator '4'
+[2026-11-29 01:58:36.191] [info] [sirius_scan_manager.cpp:4511] [sirius_scan_manager] assigned pinned entry 'lineitem' to operator '11'
+[2026-11-29 01:58:36.191] [info] [sirius_scan_manager.cpp:947] [late-mat] operator 0: not deferring — the pinned entry is not device-resident
+[2026-11-29 01:58:36.191] [info] [sirius_scan_manager.cpp:947] [late-mat] operator 4: not deferring — the pinned entry is not device-resident
+[2026-11-29 01:58:36.191] [info] [sirius_scan_manager.cpp:947] [late-mat] operator 11: not deferring — the pinned entry is not device-resident
+[2026-11-29 01:58:36.197] [info] [dynamic_filter_publisher.cpp:1097] [dynamic_filter_publication_session] construction started: 1 key(s), 1 batch(es) on 4 GPU(s).
+[2026-11-29 01:58:36.200] [info] [dynamic_filter_publisher.cpp:751] [dynamic_filter_publication_session] constructed filters published (Bloom arrays: peer copies and pinned HOST memory): 1 filter(s) pushed to 1 target(s), 2.8 ms after the final contribution.
+[2026-11-29 01:58:36.200] [info] [early_probe_activation.cpp:269] [early_probe] join 8 activated verdict=open evaluations=1 filter_plan=true started_consumers=1 pending_channels=0 demand_gib=0.335 headroom_gib=8.773
+[2026-11-29 01:58:36.200] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:1] memory pressure: requesting downgrade of 3367799691 bytes (monitor request #3)
+[2026-11-29 01:58:36.200] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:1] request done: 0 batches, 0 bytes in 0.01 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:36.201] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:0] memory pressure: requesting downgrade of 3607828183 bytes (monitor request #4)
+[2026-11-29 01:58:36.201] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:0] request done: 0 batches, 0 bytes in 0.01 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:36.210] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:1] memory pressure: requesting downgrade of 3367799691 bytes (monitor request #4)
+[2026-11-29 01:58:36.210] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:1] request done: 0 batches, 0 bytes in 0.00 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:36.211] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:0] memory pressure: requesting downgrade of 3367799691 bytes (monitor request #5)
+[2026-11-29 01:58:36.216] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:0] request done: 1 batches, 120014276 bytes in 4.25 ms (26942.0 MB/s), satisfied=false | to_host: 1/120014276 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:36.220] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:1] memory pressure: requesting downgrade of 3367799691 bytes (monitor request #5)
+[2026-11-29 01:58:36.220] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:1] request done: 0 batches, 0 bytes in 0.00 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:36.221] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:0] memory pressure: requesting downgrade of 3247785355 bytes (monitor request #6)
+[2026-11-29 01:58:36.221] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:0] request done: 0 batches, 0 bytes in 0.00 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:36.231] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:1] memory pressure: requesting downgrade of 3367799691 bytes (monitor request #6)
+[2026-11-29 01:58:36.231] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:1] request done: 0 batches, 0 bytes in 0.00 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:36.231] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:0] memory pressure: requesting downgrade of 3247785355 bytes (monitor request #7)
+[2026-11-29 01:58:36.231] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:0] request done: 0 batches, 0 bytes in 0.00 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:36.241] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:1] memory pressure: requesting downgrade of 3367799691 bytes (monitor request #7)
+[2026-11-29 01:58:36.241] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:1] request done: 0 batches, 0 bytes in 0.00 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:36.242] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:0] memory pressure: requesting downgrade of 3247785355 bytes (monitor request #8)
+[2026-11-29 01:58:36.242] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:0] request done: 0 batches, 0 bytes in 0.00 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:36.251] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:2] memory pressure: requesting downgrade of 3655604875 bytes (monitor request #2)
+[2026-11-29 01:58:36.251] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:3] memory pressure: requesting downgrade of 3655662731 bytes (monitor request #5)
+[2026-11-29 01:58:36.252] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:0] memory pressure: requesting downgrade of 3535717515 bytes (monitor request #9)
+[2026-11-29 01:58:36.261] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:0] request done: 1 batches, 287931600 bytes in 9.21 ms (29818.5 MB/s), satisfied=false | to_host: 1/287931600 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:36.262] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:0] memory pressure: requesting downgrade of 3247785355 bytes (monitor request #10)
+[2026-11-29 01:58:36.262] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:0] request done: 0 batches, 0 bytes in 0.00 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:36.267] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:2] request done: 2 batches, 407818811 bytes in 16.23 ms (23960.8 MB/s), satisfied=false | to_host: 2/407818811 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:36.267] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:3] request done: 2 batches, 407876966 bytes in 16.30 ms (23868.9 MB/s), satisfied=false | to_host: 2/407876966 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:36.271] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:2] memory pressure: requesting downgrade of 3247785355 bytes (monitor request #3)
+[2026-11-29 01:58:36.271] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:3] memory pressure: requesting downgrade of 3247785355 bytes (monitor request #6)
+[2026-11-29 01:58:36.271] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:2] request done: 0 batches, 0 bytes in 0.00 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:36.271] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:3] request done: 0 batches, 0 bytes in 0.00 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:36.272] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:0] memory pressure: requesting downgrade of 3247785355 bytes (monitor request #11)
+[2026-11-29 01:58:36.272] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:0] request done: 0 batches, 0 bytes in 0.00 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:36.281] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:2] memory pressure: requesting downgrade of 3247785355 bytes (monitor request #4)
+[2026-11-29 01:58:36.281] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:3] memory pressure: requesting downgrade of 3247785355 bytes (monitor request #7)
+[2026-11-29 01:58:36.281] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:2] request done: 0 batches, 0 bytes in 0.00 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:36.281] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:3] request done: 0 batches, 0 bytes in 0.00 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:36.282] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:0] memory pressure: requesting downgrade of 3247785355 bytes (monitor request #12)
+[2026-11-29 01:58:36.282] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:0] request done: 0 batches, 0 bytes in 0.00 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:36.291] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:2] memory pressure: requesting downgrade of 3247785355 bytes (monitor request #5)
+[2026-11-29 01:58:36.291] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:3] memory pressure: requesting downgrade of 3247785355 bytes (monitor request #8)
+[2026-11-29 01:58:36.291] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:2] request done: 0 batches, 0 bytes in 0.00 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:36.291] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:3] request done: 0 batches, 0 bytes in 0.00 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:36.296] [warning] [sirius_physical_hash_join.cpp:1332] In sirius_physical_hash_join:get_next_task_input_data_for_build_probe: no schedulable partition (build/probe already drained) in operator 8
+[2026-11-29 01:58:36.302] [warning] [sirius_physical_hash_join.cpp:1332] In sirius_physical_hash_join:get_next_task_input_data_for_build_probe: no schedulable partition (build/probe already drained) in operator 8
+[2026-11-29 01:58:36.307] [warning] [sirius_physical_hash_join.cpp:1332] In sirius_physical_hash_join:get_next_task_input_data_for_build_probe: no schedulable partition (build/probe already drained) in operator 8
+[2026-11-29 01:58:36.324] [info] [dynamic_filter_publisher.cpp:1097] [dynamic_filter_publication_session] construction started: 1 key(s), 4 batch(es) on 4 GPU(s).
+[2026-11-29 01:58:36.344] [info] [dynamic_filter_publisher.cpp:751] [dynamic_filter_publication_session] constructed filters published (Bloom arrays: peer copies and pinned HOST memory): 1 filter(s) pushed to 1 target(s), 19.8 ms after the final contribution.
+[2026-11-29 01:58:36.344] [info] [early_probe_activation.cpp:269] [early_probe] join 15 closed verdict=memory_refused evaluations=1 filter_plan=true started_consumers=1 pending_channels=0 demand_gib=11.793 headroom_gib=8.077
+[2026-11-29 01:58:36.522] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:1] memory pressure: requesting downgrade of 4059561242 bytes (monitor request #8)
+[2026-11-29 01:58:36.552] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:2] memory pressure: requesting downgrade of 4070095402 bytes (monitor request #6)
+[2026-11-29 01:58:36.552] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:3] memory pressure: requesting downgrade of 4071905232 bytes (monitor request #9)
+[2026-11-29 01:58:36.553] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:0] memory pressure: requesting downgrade of 4070746556 bytes (monitor request #13)
+[2026-11-29 01:58:36.598] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:1] request done: 3 batches, 2231232394 bytes in 76.04 ms (27983.5 MB/s), satisfied=false | to_host: 3/2231232394 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:36.603] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:1] memory pressure: requesting downgrade of 3974473662 bytes (monitor request #9)
+[2026-11-29 01:58:36.604] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:1] request done: 2 batches, 25349520 bytes in 1.19 ms (20294.9 MB/s), satisfied=false | to_host: 2/25349520 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:36.613] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:1] memory pressure: requesting downgrade of 3949123006 bytes (monitor request #10)
+[2026-11-29 01:58:36.613] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:1] request done: 0 batches, 0 bytes in 0.00 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:36.623] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:1] memory pressure: requesting downgrade of 3949123006 bytes (monitor request #11)
+[2026-11-29 01:58:36.623] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:1] request done: 0 batches, 0 bytes in 0.00 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:36.631] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:0] request done: 4 batches, 2243900714 bytes in 77.96 ms (27448.9 MB/s), satisfied=false | to_host: 4/2243900714 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:36.633] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:1] memory pressure: requesting downgrade of 3949123006 bytes (monitor request #12)
+[2026-11-29 01:58:36.633] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:1] request done: 0 batches, 0 bytes in 0.01 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:36.634] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:0] memory pressure: requesting downgrade of 3973946022 bytes (monitor request #14)
+[2026-11-29 01:58:36.635] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:0] request done: 2 batches, 25361232 bytes in 1.26 ms (19255.1 MB/s), satisfied=false | to_host: 2/25361232 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:36.642] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:2] request done: 4 batches, 2243954378 bytes in 89.86 ms (23815.8 MB/s), satisfied=false | to_host: 4/2243954378 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:36.642] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:3] request done: 4 batches, 2244024586 bytes in 90.00 ms (23778.7 MB/s), satisfied=false | to_host: 4/2244024586 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:36.643] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:2] memory pressure: requesting downgrade of 3973674458 bytes (monitor request #7)
+[2026-11-29 01:58:36.643] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:3] memory pressure: requesting downgrade of 3973498964 bytes (monitor request #10)
+[2026-11-29 01:58:36.643] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:1] memory pressure: requesting downgrade of 3961348684 bytes (monitor request #13)
+[2026-11-29 01:58:36.644] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:0] memory pressure: requesting downgrade of 3948584614 bytes (monitor request #15)
+[2026-11-29 01:58:36.644] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:0] request done: 0 batches, 0 bytes in 0.01 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:36.644] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:2] request done: 2 batches, 25367840 bytes in 1.15 ms (21048.9 MB/s), satisfied=false | to_host: 2/25367840 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:36.644] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:3] request done: 2 batches, 25339216 bytes in 1.23 ms (19586.2 MB/s), satisfied=false | to_host: 2/25339216 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:36.653] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:2] memory pressure: requesting downgrade of 3948305882 bytes (monitor request #8)
+[2026-11-29 01:58:36.653] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:3] memory pressure: requesting downgrade of 3948158548 bytes (monitor request #11)
+[2026-11-29 01:58:36.653] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:2] request done: 0 batches, 0 bytes in 0.01 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:36.653] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:3] request done: 0 batches, 0 bytes in 0.01 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:36.654] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:0] memory pressure: requesting downgrade of 3948584614 bytes (monitor request #16)
+[2026-11-29 01:58:36.654] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:0] request done: 0 batches, 0 bytes in 0.01 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:36.661] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:1] request done: 1 batches, 12659424 bytes in 18.29 ms (660.2 MB/s), satisfied=false | to_host: 1/12659424 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:36.663] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:2] memory pressure: requesting downgrade of 3948305882 bytes (monitor request #9)
+[2026-11-29 01:58:36.663] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:3] memory pressure: requesting downgrade of 3948158548 bytes (monitor request #12)
+[2026-11-29 01:58:36.663] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:2] request done: 0 batches, 0 bytes in 0.01 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:36.663] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:1] memory pressure: requesting downgrade of 3961257624 bytes (monitor request #14)
+[2026-11-29 01:58:36.663] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:3] request done: 0 batches, 0 bytes in 0.02 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:36.664] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:0] memory pressure: requesting downgrade of 3961368892 bytes (monitor request #17)
+[2026-11-29 01:58:36.664] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:0] request done: 1 batches, 12710656 bytes in 0.50 ms (24211.1 MB/s), satisfied=false | to_host: 1/12710656 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:36.673] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:2] memory pressure: requesting downgrade of 3948305882 bytes (monitor request #10)
+[2026-11-29 01:58:36.673] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:3] memory pressure: requesting downgrade of 3948158548 bytes (monitor request #13)
+[2026-11-29 01:58:36.673] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:2] request done: 0 batches, 0 bytes in 0.01 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:36.673] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:3] request done: 0 batches, 0 bytes in 0.02 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:36.674] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:0] memory pressure: requesting downgrade of 3948657980 bytes (monitor request #18)
+[2026-11-29 01:58:36.674] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:0] request done: 0 batches, 0 bytes in 0.01 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:36.683] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:2] memory pressure: requesting downgrade of 3961220080 bytes (monitor request #11)
+[2026-11-29 01:58:36.683] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:3] memory pressure: requesting downgrade of 3961528100 bytes (monitor request #14)
+[2026-11-29 01:58:36.684] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:0] memory pressure: requesting downgrade of 3948657980 bytes (monitor request #19)
+[2026-11-29 01:58:36.684] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:0] request done: 0 batches, 0 bytes in 0.01 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:36.694] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:0] memory pressure: requesting downgrade of 3961300140 bytes (monitor request #20)
+[2026-11-29 01:58:36.703] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:2] request done: 1 batches, 12649344 bytes in 19.64 ms (614.3 MB/s), satisfied=false | to_host: 1/12649344 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:36.703] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:2] memory pressure: requesting downgrade of 3961598768 bytes (monitor request #12)
+[2026-11-29 01:58:36.704] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:2] request done: 1 batches, 12670016 bytes in 0.46 ms (26263.4 MB/s), satisfied=false | to_host: 1/12670016 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:36.713] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:2] memory pressure: requesting downgrade of 3948928048 bytes (monitor request #13)
+[2026-11-29 01:58:36.713] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:2] request done: 0 batches, 0 bytes in 0.01 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:36.718] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:1] request done: 1 batches, 12707376 bytes in 55.11 ms (219.9 MB/s), satisfied=false | to_host: 1/12707376 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:36.723] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:2] memory pressure: requesting downgrade of 3948928048 bytes (monitor request #14)
+[2026-11-29 01:58:36.723] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:2] request done: 0 batches, 0 bytes in 0.01 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:36.749] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:0] request done: 1 batches, 12665376 bytes in 54.65 ms (221.0 MB/s), satisfied=false | to_host: 1/12665376 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:36.760] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:3] request done: 1 batches, 12664416 bytes in 76.50 ms (157.9 MB/s), satisfied=false | to_host: 1/12664416 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:36.818] [warning] [sirius_physical_hash_join.cpp:1332] In sirius_physical_hash_join:get_next_task_input_data_for_build_probe: no schedulable partition (build/probe already drained) in operator 15
+[2026-11-29 01:58:36.818] [warning] [sirius_physical_hash_join.cpp:1332] In sirius_physical_hash_join:get_next_task_input_data_for_build_probe: no schedulable partition (build/probe already drained) in operator 15
+[2026-11-29 01:58:36.818] [warning] [sirius_physical_hash_join.cpp:1332] In sirius_physical_hash_join:get_next_task_input_data_for_build_probe: no schedulable partition (build/probe already drained) in operator 15
+[2026-11-29 01:58:36.945] [info] [readahead_scan_manager.cpp:159] [readahead] issued=0[prefetched=0 wait_for_prefetch=0] skipped=0[memory_pressure=0 fell_behind=0 nothing_to_issue=0] candidates=0[dropped_expired=0 dropped_fell_behind=0] operators_drained=3 pacing[memory_retries=0 idle_polls=2 gate_timeouts=0] executor_reads=0[borrowed=0]
+[2026-11-29 01:58:36.945] [info] [sirius_context.cpp:659] QueryEnd
+[2026-11-29 01:58:36.945] [info] [readahead_scan_manager.cpp:159] [readahead] issued=0[prefetched=0 wait_for_prefetch=0] skipped=0[memory_pressure=0 fell_behind=0 nothing_to_issue=0] candidates=0[dropped_expired=0 dropped_fell_behind=0] operators_drained=3 pacing[memory_retries=0 idle_polls=2 gate_timeouts=0] executor_reads=0[borrowed=0]
+[2026-11-29 01:58:36.945] [info] [sirius_context.cpp:292] [host_pool] HOST:0 QueryEnd instance=0x790fd1596db0 connection=1 window=7 query=17 allocated=72859254784 bytes peak=82039537664 bytes free_blocks=8791
+[2026-11-29 01:58:36.945] [info] [sirius_context.cpp:307] [gpu_pool] GPU:0 QueryEnd instance=0x790fd1596db0 connection=1 window=7 query=17 allocated=0 bytes peak=15830501528 bytes reserved=0 bytes
+[2026-11-29 01:58:36.945] [info] [sirius_context.cpp:307] [gpu_pool] GPU:1 QueryEnd instance=0x790fd1596db0 connection=1 window=7 query=17 allocated=0 bytes peak=15843103506 bytes reserved=0 bytes
+[2026-11-29 01:58:36.945] [info] [sirius_context.cpp:307] [gpu_pool] GPU:2 QueryEnd instance=0x790fd1596db0 connection=1 window=7 query=17 allocated=0 bytes peak=15843709316 bytes reserved=0 bytes
+[2026-11-29 01:58:36.945] [info] [sirius_context.cpp:307] [gpu_pool] GPU:3 QueryEnd instance=0x790fd1596db0 connection=1 window=7 query=17 allocated=0 bytes peak=15843887470 bytes reserved=0 bytes
+[2026-11-29 01:58:36.945] [info] [sirius_context.cpp:794] [window] end instance=0x790fd1596db0 connection=1 window=7 query=17 outcome=ok
+[2026-11-29 01:58:36.945] [info] [physical_sirius_execution.cpp:613] Transparent GPU execution: query completed
+[2026-11-29 01:58:36.947] [info] [sirius_context.cpp:369] QueryBegin: instance=0x790fd1596db0 connection=1 query=18 SQL: SET gpu_execution = true;
+[2026-11-29 01:58:36.947] [info] [sirius_context.cpp:369] QueryBegin: instance=0x790fd1596db0 connection=1 query=19 SQL: select l.l_orderkey, sum(l.l_extendedprice * (1 - l.l_discount)) as revenue, o.o_orderdate, o.o_shippriority from customer c, orders o, lineitem l where c.c_mktsegment = 'HOUSEHOLD' and c.c_custkey = o.o_custkey and l.l_orderkey = o.o_orderkey and o.o_orderdate < date '1995-03-25' and l.l_shipdate > date '1995-03-25' group by l.l_orderkey, o.o_orderdate, o.o_shippriority order by revenue desc, o.o_orderdate limit 10
+[2026-11-29 01:58:36.956] [info] [sirius_plan_comparison_join.cpp:842] [sirius_plan_comparison_join] Wired hash join with 1 dynamic-filter probe target(s) (1 scan-bound, 0 join-edge; evidence=filtered; build est 29999970 rows).
+[2026-11-29 01:58:36.956] [info] [sirius_plan_comparison_join.cpp:842] [sirius_plan_comparison_join] Wired hash join with 1 dynamic-filter probe target(s) (1 scan-bound, 0 join-edge; evidence=filtered; build est 59999918 rows).
+[2026-11-29 01:58:36.956] [info] [sirius_context.cpp:2311] Transparent execution: Sirius physical plan generated successfully
+[2026-11-29 01:58:36.956] [info] [sirius_context.cpp:2349] Transparent execution: physical plan replaced with GPU operator
+[2026-11-29 01:58:36.956] [info] [physical_sirius_execution.cpp:260] Transparent GPU execution: executing query
+[2026-11-29 01:58:36.956] [info] [sirius_context.cpp:794] [window] begin instance=0x790fd1596db0 connection=1 window=9 query=19 outcome=-
+[2026-11-29 01:58:36.956] [info] [sirius_context.cpp:292] [host_pool] HOST:0 QueryBegin instance=0x790fd1596db0 connection=1 window=9 query=19 allocated=72859254784 bytes peak=82039537664 bytes free_blocks=8791
+[2026-11-29 01:58:36.956] [info] [sirius_context.cpp:307] [gpu_pool] GPU:0 QueryBegin instance=0x790fd1596db0 connection=1 window=9 query=19 allocated=0 bytes peak=15830501528 bytes reserved=0 bytes
+[2026-11-29 01:58:36.956] [info] [sirius_context.cpp:307] [gpu_pool] GPU:1 QueryBegin instance=0x790fd1596db0 connection=1 window=9 query=19 allocated=0 bytes peak=15843103506 bytes reserved=0 bytes
+[2026-11-29 01:58:36.956] [info] [sirius_context.cpp:307] [gpu_pool] GPU:2 QueryBegin instance=0x790fd1596db0 connection=1 window=9 query=19 allocated=0 bytes peak=15843709316 bytes reserved=0 bytes
+[2026-11-29 01:58:36.956] [info] [sirius_context.cpp:307] [gpu_pool] GPU:3 QueryBegin instance=0x790fd1596db0 connection=1 window=9 query=19 allocated=0 bytes peak=15843887470 bytes reserved=0 bytes
+[2026-11-29 01:58:36.956] [info] [sirius_context.cpp:605] QueryBegin: transparent_execution
+[2026-11-29 01:58:36.956] [info] [physical_sirius_execution.cpp:355] Transparent execution: reusing finalize-validated Sirius plan
+[2026-11-29 01:58:36.956] [info] [sirius_engine.cpp:394] [gpu_alloc] query allocated 4 GPU(s): [0, 1, 2, 3]
+[2026-11-29 01:58:36.957] [info] [sirius_engine.cpp:446] Query Plan:
+=== Pipeline Overview ===
+Pipeline #0: GPU_SCAN (id=0) -> FILTER (id=1)
+  Output: -> PARTITION [port: default, barrier: FULL]
+Pipeline #1: PARTITION (id=2)
+  Input: <- Pipeline #0 [on: PARTITION (id=2), port: default, barrier: FULL]
+  Dependencies: Pipeline #0
+  Output: -> CONCAT [port: default, barrier: PARTIAL]
+Pipeline #2: CONCAT (id=3)
+  Input: <- Pipeline #1 [on: CONCAT (id=3), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #1
+  Output: -> HASH_JOIN [port: build, barrier: PARTIAL]
+Pipeline #3: GPU_SCAN (id=4) -> DYNAMIC_FILTER (id=5)
+  Output: -> PARTITION [port: default, barrier: PARTIAL]
+Pipeline #4: PARTITION (id=6)
+  Input: <- Pipeline #3 [on: PARTITION (id=6), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #3
+  Output: -> CONCAT [port: default, barrier: PARTIAL]
+Pipeline #5: CONCAT (id=7)
+  Input: <- Pipeline #4 [on: CONCAT (id=7), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #4
+  Output: -> HASH_JOIN [port: default, barrier: PARTIAL]
+Pipeline #6: HASH_JOIN (id=8)
+  Input: <- Pipeline #2 [on: HASH_JOIN (id=8), port: build, barrier: PARTIAL]
+  Input: <- Pipeline #5 [on: HASH_JOIN (id=8), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #2, Pipeline #5
+  Output: -> PARTITION [port: default, barrier: FULL]
+Pipeline #7: PARTITION (id=9)
+  Input: <- Pipeline #6 [on: PARTITION (id=9), port: default, barrier: FULL]
+  Dependencies: Pipeline #6
+  Output: -> CONCAT [port: default, barrier: PARTIAL]
+Pipeline #8: CONCAT (id=10)
+  Input: <- Pipeline #7 [on: CONCAT (id=10), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #7
+  Output: -> HASH_JOIN [port: build, barrier: PARTIAL]
+Pipeline #9: GPU_SCAN (id=11) -> DYNAMIC_FILTER (id=12)
+  Output: -> PARTITION [port: default, barrier: PARTIAL]
+Pipeline #10: PARTITION (id=13)
+  Input: <- Pipeline #9 [on: PARTITION (id=13), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #9
+  Output: -> CONCAT [port: default, barrier: PARTIAL]
+Pipeline #11: CONCAT (id=14)
+  Input: <- Pipeline #10 [on: CONCAT (id=14), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #10
+  Output: -> HASH_JOIN [port: default, barrier: PARTIAL]
+Pipeline #12: HASH_JOIN (id=15) -> PROJECTION (id=16) -> HASH_GROUP_BY (id=17)
+  Input: <- Pipeline #8 [on: HASH_JOIN (id=15), port: build, barrier: PARTIAL]
+  Input: <- Pipeline #11 [on: HASH_JOIN (id=15), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #8, Pipeline #11
+  Output: -> PARTITION [port: default, barrier: FULL]
+Pipeline #13: PARTITION (id=18)
+  Input: <- Pipeline #12 [on: PARTITION (id=18), port: default, barrier: FULL]
+  Dependencies: Pipeline #12
+  Output: -> MERGE_GROUP_BY [port: default, barrier: FULL]
+Pipeline #14: MERGE_GROUP_BY (id=19) -> PROJECTION (id=20) -> PROJECTION (id=21) -> TOP_N (id=22)
+  Input: <- Pipeline #13 [on: MERGE_GROUP_BY (id=19), port: default, barrier: FULL]
+  Dependencies: Pipeline #13
+  Output: -> MERGE_TOP_N [port: default, barrier: FULL]
+Pipeline #15: MERGE_TOP_N (id=23) -> RESULT_COLLECTOR (id=24)
+  Input: <- Pipeline #14 [on: MERGE_TOP_N (id=23), port: default, barrier: FULL]
+  Dependencies: Pipeline #14
+
+=== Query Plan DAG ===
+┌──────────────────────────┐                                                        
+│ Pipeline #15             │                                                        
+│ RESULT_COLLECTOR (id=24) │                                                        
+│ MERGE_TOP_N (id=23)      │                                                        
+│ Input(#14): FULL         │                                                        
+└────────────┬─────────────┘                                                        
+             │                                                                      
+┌──────────────────────────┐                                                        
+│ Pipeline #14             │                                                        
+│ TOP_N (id=22)            │                                                        
+│ PROJECTION (id=21)       │                                                        
+│ PROJECTION (id=20)       │                                                        
+│ MERGE_GROUP_BY (id=19)   │                                                        
+│ Input(#13): FULL         │                                                        
+└────────────┬─────────────┘                                                        
+             │                                                                      
+┌──────────────────────────┐                                                        
+│ Pipeline #13             │                                                        
+│ PARTITION (id=18)        │                                                        
+│ Input(#12): FULL         │                                                        
+└────────────┬─────────────┘                                                        
+             │                                                                      
+┌──────────────────────────┐                                                        
+│ Pipeline #12             │                                                        
+│ HASH_GROUP_BY (id=17)    │                                                        
+│ PROJECTION (id=16)       │                                                        
+│ HASH_JOIN (id=15)        │                                                        
+│   type: INNER            │                                                        
+│ Input(#8): PARTIAL       │                                                        
+│ Input(#11): PARTIAL      │                                                        
+└────────────┬─────────────┘                                                        
+             ┌───────────────────────────────────────────────────────┐              
+             │                                                       │              
+┌──────────────────────────┐                            ┌──────────────────────────┐
+│ Pipeline #8              │                            │ Pipeline #11             │
+│ CONCAT (id=10)           │                            │ CONCAT (id=14)           │
+│ Input(#7): PARTIAL       │                            │ Input(#10): PARTIAL      │
+└────────────┬─────────────┘                            └────────────┬─────────────┘
+             │                                                       │              
+┌──────────────────────────┐                            ┌──────────────────────────┐
+│ Pipeline #7              │                            │ Pipeline #10             │
+│ PARTITION (id=9)         │                            │ PARTITION (id=13)        │
+│ Input(#6): FULL          │                            │ Input(#9): PARTIAL       │
+└────────────┬─────────────┘                            └────────────┬─────────────┘
+             │                                                       │              
+┌──────────────────────────┐                            ┌──────────────────────────┐
+│ Pipeline #6              │                            │ Pipeline #9              │
+│ HASH_JOIN (id=8)         │                            │ DYNAMIC_FILTER (id=12)   │
+│   type: INNER            │                            │ GPU_SCAN (id=11)         │
+│ Input(#2): PARTIAL       │                            │                          │
+│ Input(#5): PARTIAL       │                            │                          │
+└────────────┬─────────────┘                            └──────────────────────────┘
+             ┌───────────────────────────┐                                          
+             │                           │                                          
+┌──────────────────────────┐┌──────────────────────────┐                            
+│ Pipeline #2              ││ Pipeline #5              │                            
+│ CONCAT (id=3)            ││ CONCAT (id=7)            │                            
+│ Input(#1): PARTIAL       ││ Input(#4): PARTIAL       │                            
+└────────────┬─────────────┘└────────────┬─────────────┘                            
+             │                           │                                          
+┌──────────────────────────┐┌──────────────────────────┐                            
+│ Pipeline #1              ││ Pipeline #4              │                            
+│ PARTITION (id=2)         ││ PARTITION (id=6)         │                            
+│ Input(#0): FULL          ││ Input(#3): PARTIAL       │                            
+└────────────┬─────────────┘└────────────┬─────────────┘                            
+             │                           │                                          
+┌──────────────────────────┐┌──────────────────────────┐                            
+│ Pipeline #0              ││ Pipeline #3              │                            
+│ FILTER (id=1)            ││ DYNAMIC_FILTER (id=5)    │                            
+│ GPU_SCAN (id=0)          ││ GPU_SCAN (id=4)          │                            
+└──────────────────────────┘└──────────────────────────┘                            
+
+[2026-11-29 01:58:36.957] [info] [sirius_engine.cpp:263] query 9 telemetry_query=01a22506909c70e8a5cdda77bcc2347b
+[2026-11-29 01:58:36.957] [info] [sirius_scan_manager.cpp:1648] [sirius_scan_manager] cache summary: fs_cache: global[reads=21788 hits=0 h2d=0 miss=60861 evictions=0] last_cycle[reads=0 hits=0 h2d=0 miss=0 evictions=0]
+[2026-11-29 01:58:36.957] [info] [sirius_scan_manager.cpp:4511] [sirius_scan_manager] assigned pinned entry 'customer' to operator '0'
+[2026-11-29 01:58:36.957] [info] [sirius_scan_manager.cpp:4511] [sirius_scan_manager] assigned pinned entry 'orders' to operator '4'
+[2026-11-29 01:58:36.957] [info] [sirius_scan_manager.cpp:4511] [sirius_scan_manager] assigned pinned entry 'lineitem' to operator '11'
+[2026-11-29 01:58:36.957] [info] [sirius_scan_manager.cpp:947] [late-mat] operator 0: not deferring — the pinned entry is not device-resident
+[2026-11-29 01:58:36.957] [info] [sirius_scan_manager.cpp:947] [late-mat] operator 4: not deferring — the pinned entry is not device-resident
+[2026-11-29 01:58:36.957] [info] [sirius_scan_manager.cpp:947] [late-mat] operator 11: not deferring — the pinned entry is not device-resident
+[2026-11-29 01:58:36.963] [info] [dynamic_filter_publisher.cpp:1097] [dynamic_filter_publication_session] construction started: 1 key(s), 1 batch(es) on 4 GPU(s).
+[2026-11-29 01:58:36.966] [info] [dynamic_filter_publisher.cpp:751] [dynamic_filter_publication_session] constructed filters published (Bloom arrays: peer copies and pinned HOST memory): 1 filter(s) pushed to 1 target(s), 2.8 ms after the final contribution.
+[2026-11-29 01:58:36.966] [info] [early_probe_activation.cpp:269] [early_probe] join 8 activated verdict=open evaluations=1 filter_plan=true started_consumers=1 pending_channels=0 demand_gib=0.335 headroom_gib=8.773
+[2026-11-29 01:58:36.975] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:2] memory pressure: requesting downgrade of 3367799691 bytes (monitor request #15)
+[2026-11-29 01:58:36.975] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:2] request done: 0 batches, 0 bytes in 0.01 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:36.975] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:1] memory pressure: requesting downgrade of 3607828183 bytes (monitor request #15)
+[2026-11-29 01:58:36.975] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:1] request done: 0 batches, 0 bytes in 0.01 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:36.985] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:2] memory pressure: requesting downgrade of 3367799691 bytes (monitor request #16)
+[2026-11-29 01:58:36.985] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:2] request done: 0 batches, 0 bytes in 0.00 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:36.985] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:1] memory pressure: requesting downgrade of 3607828183 bytes (monitor request #16)
+[2026-11-29 01:58:36.985] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:1] request done: 0 batches, 0 bytes in 0.00 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:36.995] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:2] memory pressure: requesting downgrade of 3367799691 bytes (monitor request #17)
+[2026-11-29 01:58:36.995] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:2] request done: 0 batches, 0 bytes in 0.00 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:36.995] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:1] memory pressure: requesting downgrade of 3607828183 bytes (monitor request #17)
+[2026-11-29 01:58:36.995] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:1] request done: 0 batches, 0 bytes in 0.00 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:37.005] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:2] memory pressure: requesting downgrade of 3367799691 bytes (monitor request #18)
+[2026-11-29 01:58:37.005] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:2] request done: 0 batches, 0 bytes in 0.00 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:37.005] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:1] memory pressure: requesting downgrade of 3607828183 bytes (monitor request #18)
+[2026-11-29 01:58:37.005] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:1] request done: 0 batches, 0 bytes in 0.00 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:37.015] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:3] memory pressure: requesting downgrade of 3655604875 bytes (monitor request #15)
+[2026-11-29 01:58:37.015] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:1] memory pressure: requesting downgrade of 3655731851 bytes (monitor request #19)
+[2026-11-29 01:58:37.016] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:0] memory pressure: requesting downgrade of 3655662731 bytes (monitor request #21)
+[2026-11-29 01:58:37.028] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:3] request done: 2 batches, 407818811 bytes in 12.88 ms (30202.3 MB/s), satisfied=false | to_host: 2/407818811 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:37.031] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:1] request done: 2 batches, 407945876 bytes in 15.94 ms (24401.6 MB/s), satisfied=false | to_host: 2/407945876 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:37.032] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:0] request done: 2 batches, 407876966 bytes in 15.91 ms (24446.4 MB/s), satisfied=false | to_host: 2/407876966 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:37.035] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:3] memory pressure: requesting downgrade of 3247785355 bytes (monitor request #16)
+[2026-11-29 01:58:37.035] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:3] request done: 0 batches, 0 bytes in 0.00 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:37.035] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:1] memory pressure: requesting downgrade of 3247785355 bytes (monitor request #20)
+[2026-11-29 01:58:37.035] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:1] request done: 0 batches, 0 bytes in 0.00 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:37.036] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:0] memory pressure: requesting downgrade of 3247785355 bytes (monitor request #22)
+[2026-11-29 01:58:37.036] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:0] request done: 0 batches, 0 bytes in 0.00 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:37.045] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:3] memory pressure: requesting downgrade of 3247785355 bytes (monitor request #17)
+[2026-11-29 01:58:37.045] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:3] request done: 0 batches, 0 bytes in 0.00 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:37.045] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:1] memory pressure: requesting downgrade of 3247785355 bytes (monitor request #21)
+[2026-11-29 01:58:37.045] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:1] request done: 0 batches, 0 bytes in 0.00 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:37.046] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:0] memory pressure: requesting downgrade of 3247785355 bytes (monitor request #23)
+[2026-11-29 01:58:37.046] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:0] request done: 0 batches, 0 bytes in 0.00 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:37.055] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:1] memory pressure: requesting downgrade of 3247785355 bytes (monitor request #22)
+[2026-11-29 01:58:37.055] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:1] request done: 0 batches, 0 bytes in 0.00 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:37.056] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:0] memory pressure: requesting downgrade of 3247785355 bytes (monitor request #24)
+[2026-11-29 01:58:37.056] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:0] request done: 0 batches, 0 bytes in 0.00 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:37.062] [warning] [sirius_physical_hash_join.cpp:1332] In sirius_physical_hash_join:get_next_task_input_data_for_build_probe: no schedulable partition (build/probe already drained) in operator 8
+[2026-11-29 01:58:37.068] [warning] [sirius_physical_hash_join.cpp:1332] In sirius_physical_hash_join:get_next_task_input_data_for_build_probe: no schedulable partition (build/probe already drained) in operator 8
+[2026-11-29 01:58:37.073] [warning] [sirius_physical_hash_join.cpp:1332] In sirius_physical_hash_join:get_next_task_input_data_for_build_probe: no schedulable partition (build/probe already drained) in operator 8
+[2026-11-29 01:58:37.090] [info] [dynamic_filter_publisher.cpp:1097] [dynamic_filter_publication_session] construction started: 1 key(s), 4 batch(es) on 4 GPU(s).
+[2026-11-29 01:58:37.110] [info] [dynamic_filter_publisher.cpp:751] [dynamic_filter_publication_session] constructed filters published (Bloom arrays: peer copies and pinned HOST memory): 1 filter(s) pushed to 1 target(s), 19.8 ms after the final contribution.
+[2026-11-29 01:58:37.110] [info] [early_probe_activation.cpp:269] [early_probe] join 15 closed verdict=memory_refused evaluations=1 filter_plan=true started_consumers=1 pending_channels=0 demand_gib=11.793 headroom_gib=8.077
+[2026-11-29 01:58:37.287] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:2] memory pressure: requesting downgrade of 4059561242 bytes (monitor request #19)
+[2026-11-29 01:58:37.317] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:3] memory pressure: requesting downgrade of 4070095402 bytes (monitor request #18)
+[2026-11-29 01:58:37.317] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:1] memory pressure: requesting downgrade of 4070746556 bytes (monitor request #23)
+[2026-11-29 01:58:37.318] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:0] memory pressure: requesting downgrade of 4071905232 bytes (monitor request #25)
+[2026-11-29 01:58:37.363] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:2] request done: 3 batches, 2231232394 bytes in 75.99 ms (28001.8 MB/s), satisfied=false | to_host: 3/2231232394 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:37.367] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:2] memory pressure: requesting downgrade of 3974473662 bytes (monitor request #20)
+[2026-11-29 01:58:37.368] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:2] request done: 2 batches, 25349520 bytes in 1.19 ms (20317.6 MB/s), satisfied=false | to_host: 2/25349520 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:37.377] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:2] memory pressure: requesting downgrade of 3949123006 bytes (monitor request #21)
+[2026-11-29 01:58:37.377] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:2] request done: 0 batches, 0 bytes in 0.00 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:37.387] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:2] memory pressure: requesting downgrade of 3949123006 bytes (monitor request #22)
+[2026-11-29 01:58:37.387] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:2] request done: 0 batches, 0 bytes in 0.00 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:37.395] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:3] request done: 4 batches, 2243954378 bytes in 78.26 ms (27344.0 MB/s), satisfied=false | to_host: 4/2243954378 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:37.397] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:3] memory pressure: requesting downgrade of 3973674458 bytes (monitor request #19)
+[2026-11-29 01:58:37.397] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:2] memory pressure: requesting downgrade of 3961348684 bytes (monitor request #23)
+[2026-11-29 01:58:37.398] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:2] request done: 1 batches, 12659424 bytes in 0.60 ms (20010.8 MB/s), satisfied=false | to_host: 1/12659424 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:37.398] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:3] request done: 2 batches, 25367840 bytes in 1.09 ms (22195.2 MB/s), satisfied=false | to_host: 2/25367840 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:37.405] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:1] request done: 4 batches, 2243900714 bytes in 87.70 ms (24401.1 MB/s), satisfied=false | to_host: 4/2243900714 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:37.406] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:0] request done: 4 batches, 2244024586 bytes in 88.33 ms (24227.3 MB/s), satisfied=false | to_host: 4/2244024586 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:37.407] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:3] memory pressure: requesting downgrade of 3948305882 bytes (monitor request #20)
+[2026-11-29 01:58:37.407] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:3] request done: 0 batches, 0 bytes in 0.01 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:37.408] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:1] memory pressure: requesting downgrade of 3973946022 bytes (monitor request #24)
+[2026-11-29 01:58:37.408] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:2] memory pressure: requesting downgrade of 3948688972 bytes (monitor request #24)
+[2026-11-29 01:58:37.408] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:2] request done: 0 batches, 0 bytes in 0.01 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:37.408] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:0] memory pressure: requesting downgrade of 3973498964 bytes (monitor request #26)
+[2026-11-29 01:58:37.409] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:1] request done: 2 batches, 25361232 bytes in 1.08 ms (22377.8 MB/s), satisfied=false | to_host: 2/25361232 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:37.409] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:0] request done: 2 batches, 25339216 bytes in 1.22 ms (19846.9 MB/s), satisfied=false | to_host: 2/25339216 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:37.417] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:3] memory pressure: requesting downgrade of 3948305882 bytes (monitor request #21)
+[2026-11-29 01:58:37.417] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:3] request done: 0 batches, 0 bytes in 0.01 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:37.418] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:1] memory pressure: requesting downgrade of 3948584614 bytes (monitor request #25)
+[2026-11-29 01:58:37.418] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:2] memory pressure: requesting downgrade of 3948688972 bytes (monitor request #25)
+[2026-11-29 01:58:37.418] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:1] request done: 0 batches, 0 bytes in 0.01 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:37.418] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:2] request done: 0 batches, 0 bytes in 0.01 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:37.418] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:0] memory pressure: requesting downgrade of 3948158548 bytes (monitor request #27)
+[2026-11-29 01:58:37.418] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:0] request done: 0 batches, 0 bytes in 0.01 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:37.428] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:3] memory pressure: requesting downgrade of 3948305882 bytes (monitor request #22)
+[2026-11-29 01:58:37.428] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:3] request done: 0 batches, 0 bytes in 0.01 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:37.428] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:2] memory pressure: requesting downgrade of 3961272308 bytes (monitor request #26)
+[2026-11-29 01:58:37.428] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:1] memory pressure: requesting downgrade of 3948584614 bytes (monitor request #26)
+[2026-11-29 01:58:37.428] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:1] request done: 0 batches, 0 bytes in 0.02 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:37.428] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:0] memory pressure: requesting downgrade of 3948158548 bytes (monitor request #28)
+[2026-11-29 01:58:37.428] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:0] request done: 0 batches, 0 bytes in 0.01 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:37.438] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:3] memory pressure: requesting downgrade of 3960809088 bytes (monitor request #23)
+[2026-11-29 01:58:37.438] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:1] memory pressure: requesting downgrade of 3961368892 bytes (monitor request #27)
+[2026-11-29 01:58:37.438] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:0] memory pressure: requesting downgrade of 3948158548 bytes (monitor request #29)
+[2026-11-29 01:58:37.438] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:0] request done: 0 batches, 0 bytes in 0.01 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:37.448] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:0] memory pressure: requesting downgrade of 3961146828 bytes (monitor request #30)
+[2026-11-29 01:58:37.482] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:2] request done: 1 batches, 12656512 bytes in 53.86 ms (224.1 MB/s), satisfied=false | to_host: 1/12656512 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:37.495] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:0] request done: 1 batches, 12716784 bytes in 46.77 ms (259.3 MB/s), satisfied=false | to_host: 1/12716784 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:37.512] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:3] request done: 1 batches, 12680704 bytes in 74.88 ms (161.5 MB/s), satisfied=false | to_host: 1/12680704 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:37.521] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:1] request done: 1 batches, 12710656 bytes in 83.01 ms (146.0 MB/s), satisfied=false | to_host: 1/12710656 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:37.582] [warning] [sirius_physical_hash_join.cpp:1332] In sirius_physical_hash_join:get_next_task_input_data_for_build_probe: no schedulable partition (build/probe already drained) in operator 15
+[2026-11-29 01:58:37.582] [warning] [sirius_physical_hash_join.cpp:1332] In sirius_physical_hash_join:get_next_task_input_data_for_build_probe: no schedulable partition (build/probe already drained) in operator 15
+[2026-11-29 01:58:37.582] [warning] [sirius_physical_hash_join.cpp:1332] In sirius_physical_hash_join:get_next_task_input_data_for_build_probe: no schedulable partition (build/probe already drained) in operator 15
+[2026-11-29 01:58:37.706] [info] [readahead_scan_manager.cpp:159] [readahead] issued=0[prefetched=0 wait_for_prefetch=0] skipped=0[memory_pressure=0 fell_behind=0 nothing_to_issue=0] candidates=0[dropped_expired=0 dropped_fell_behind=0] operators_drained=3 pacing[memory_retries=0 idle_polls=2 gate_timeouts=0] executor_reads=0[borrowed=0]
+[2026-11-29 01:58:37.706] [info] [sirius_context.cpp:659] QueryEnd
+[2026-11-29 01:58:37.706] [info] [readahead_scan_manager.cpp:159] [readahead] issued=0[prefetched=0 wait_for_prefetch=0] skipped=0[memory_pressure=0 fell_behind=0 nothing_to_issue=0] candidates=0[dropped_expired=0 dropped_fell_behind=0] operators_drained=3 pacing[memory_retries=0 idle_polls=2 gate_timeouts=0] executor_reads=0[borrowed=0]
+[2026-11-29 01:58:37.706] [info] [sirius_context.cpp:292] [host_pool] HOST:0 QueryEnd instance=0x790fd1596db0 connection=1 window=9 query=19 allocated=72859254784 bytes peak=82039537664 bytes free_blocks=8791
+[2026-11-29 01:58:37.706] [info] [sirius_context.cpp:307] [gpu_pool] GPU:0 QueryEnd instance=0x790fd1596db0 connection=1 window=9 query=19 allocated=0 bytes peak=15830501528 bytes reserved=0 bytes
+[2026-11-29 01:58:37.706] [info] [sirius_context.cpp:307] [gpu_pool] GPU:1 QueryEnd instance=0x790fd1596db0 connection=1 window=9 query=19 allocated=0 bytes peak=15843103506 bytes reserved=0 bytes
+[2026-11-29 01:58:37.706] [info] [sirius_context.cpp:307] [gpu_pool] GPU:2 QueryEnd instance=0x790fd1596db0 connection=1 window=9 query=19 allocated=0 bytes peak=15843709316 bytes reserved=0 bytes
+[2026-11-29 01:58:37.706] [info] [sirius_context.cpp:307] [gpu_pool] GPU:3 QueryEnd instance=0x790fd1596db0 connection=1 window=9 query=19 allocated=0 bytes peak=15843887470 bytes reserved=0 bytes
+[2026-11-29 01:58:37.706] [info] [sirius_context.cpp:794] [window] end instance=0x790fd1596db0 connection=1 window=9 query=19 outcome=ok
+[2026-11-29 01:58:37.706] [info] [physical_sirius_execution.cpp:613] Transparent GPU execution: query completed
+[2026-11-29 01:58:37.707] [info] [sirius_context.cpp:369] QueryBegin: instance=0x790fd1596db0 connection=1 query=20 SQL: SET gpu_execution = true;
+[2026-11-29 01:58:37.708] [info] [sirius_context.cpp:369] QueryBegin: instance=0x790fd1596db0 connection=1 query=21 SQL: select l.l_orderkey, sum(l.l_extendedprice * (1 - l.l_discount)) as revenue, o.o_orderdate, o.o_shippriority from customer c, orders o, lineitem l where c.c_mktsegment = 'HOUSEHOLD' and c.c_custkey = o.o_custkey and l.l_orderkey = o.o_orderkey and o.o_orderdate < date '1995-03-25' and l.l_shipdate > date '1995-03-25' group by l.l_orderkey, o.o_orderdate, o.o_shippriority order by revenue desc, o.o_orderdate limit 10
+[2026-11-29 01:58:37.716] [info] [sirius_plan_comparison_join.cpp:842] [sirius_plan_comparison_join] Wired hash join with 1 dynamic-filter probe target(s) (1 scan-bound, 0 join-edge; evidence=filtered; build est 29999970 rows).
+[2026-11-29 01:58:37.717] [info] [sirius_plan_comparison_join.cpp:842] [sirius_plan_comparison_join] Wired hash join with 1 dynamic-filter probe target(s) (1 scan-bound, 0 join-edge; evidence=filtered; build est 59999918 rows).
+[2026-11-29 01:58:37.717] [info] [sirius_context.cpp:2311] Transparent execution: Sirius physical plan generated successfully
+[2026-11-29 01:58:37.717] [info] [sirius_context.cpp:2349] Transparent execution: physical plan replaced with GPU operator
+[2026-11-29 01:58:37.717] [info] [physical_sirius_execution.cpp:260] Transparent GPU execution: executing query
+[2026-11-29 01:58:37.717] [info] [sirius_context.cpp:794] [window] begin instance=0x790fd1596db0 connection=1 window=11 query=21 outcome=-
+[2026-11-29 01:58:37.717] [info] [sirius_context.cpp:292] [host_pool] HOST:0 QueryBegin instance=0x790fd1596db0 connection=1 window=11 query=21 allocated=72859254784 bytes peak=82039537664 bytes free_blocks=8791
+[2026-11-29 01:58:37.717] [info] [sirius_context.cpp:307] [gpu_pool] GPU:0 QueryBegin instance=0x790fd1596db0 connection=1 window=11 query=21 allocated=0 bytes peak=15830501528 bytes reserved=0 bytes
+[2026-11-29 01:58:37.717] [info] [sirius_context.cpp:307] [gpu_pool] GPU:1 QueryBegin instance=0x790fd1596db0 connection=1 window=11 query=21 allocated=0 bytes peak=15843103506 bytes reserved=0 bytes
+[2026-11-29 01:58:37.717] [info] [sirius_context.cpp:307] [gpu_pool] GPU:2 QueryBegin instance=0x790fd1596db0 connection=1 window=11 query=21 allocated=0 bytes peak=15843709316 bytes reserved=0 bytes
+[2026-11-29 01:58:37.717] [info] [sirius_context.cpp:307] [gpu_pool] GPU:3 QueryBegin instance=0x790fd1596db0 connection=1 window=11 query=21 allocated=0 bytes peak=15843887470 bytes reserved=0 bytes
+[2026-11-29 01:58:37.717] [info] [sirius_context.cpp:605] QueryBegin: transparent_execution
+[2026-11-29 01:58:37.717] [info] [physical_sirius_execution.cpp:355] Transparent execution: reusing finalize-validated Sirius plan
+[2026-11-29 01:58:37.717] [info] [sirius_engine.cpp:394] [gpu_alloc] query allocated 4 GPU(s): [0, 1, 2, 3]
+[2026-11-29 01:58:37.717] [info] [sirius_engine.cpp:446] Query Plan:
+=== Pipeline Overview ===
+Pipeline #0: GPU_SCAN (id=0) -> FILTER (id=1)
+  Output: -> PARTITION [port: default, barrier: FULL]
+Pipeline #1: PARTITION (id=2)
+  Input: <- Pipeline #0 [on: PARTITION (id=2), port: default, barrier: FULL]
+  Dependencies: Pipeline #0
+  Output: -> CONCAT [port: default, barrier: PARTIAL]
+Pipeline #2: CONCAT (id=3)
+  Input: <- Pipeline #1 [on: CONCAT (id=3), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #1
+  Output: -> HASH_JOIN [port: build, barrier: PARTIAL]
+Pipeline #3: GPU_SCAN (id=4) -> DYNAMIC_FILTER (id=5)
+  Output: -> PARTITION [port: default, barrier: PARTIAL]
+Pipeline #4: PARTITION (id=6)
+  Input: <- Pipeline #3 [on: PARTITION (id=6), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #3
+  Output: -> CONCAT [port: default, barrier: PARTIAL]
+Pipeline #5: CONCAT (id=7)
+  Input: <- Pipeline #4 [on: CONCAT (id=7), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #4
+  Output: -> HASH_JOIN [port: default, barrier: PARTIAL]
+Pipeline #6: HASH_JOIN (id=8)
+  Input: <- Pipeline #2 [on: HASH_JOIN (id=8), port: build, barrier: PARTIAL]
+  Input: <- Pipeline #5 [on: HASH_JOIN (id=8), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #2, Pipeline #5
+  Output: -> PARTITION [port: default, barrier: FULL]
+Pipeline #7: PARTITION (id=9)
+  Input: <- Pipeline #6 [on: PARTITION (id=9), port: default, barrier: FULL]
+  Dependencies: Pipeline #6
+  Output: -> CONCAT [port: default, barrier: PARTIAL]
+Pipeline #8: CONCAT (id=10)
+  Input: <- Pipeline #7 [on: CONCAT (id=10), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #7
+  Output: -> HASH_JOIN [port: build, barrier: PARTIAL]
+Pipeline #9: GPU_SCAN (id=11) -> DYNAMIC_FILTER (id=12)
+  Output: -> PARTITION [port: default, barrier: PARTIAL]
+Pipeline #10: PARTITION (id=13)
+  Input: <- Pipeline #9 [on: PARTITION (id=13), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #9
+  Output: -> CONCAT [port: default, barrier: PARTIAL]
+Pipeline #11: CONCAT (id=14)
+  Input: <- Pipeline #10 [on: CONCAT (id=14), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #10
+  Output: -> HASH_JOIN [port: default, barrier: PARTIAL]
+Pipeline #12: HASH_JOIN (id=15) -> PROJECTION (id=16) -> HASH_GROUP_BY (id=17)
+  Input: <- Pipeline #8 [on: HASH_JOIN (id=15), port: build, barrier: PARTIAL]
+  Input: <- Pipeline #11 [on: HASH_JOIN (id=15), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #8, Pipeline #11
+  Output: -> PARTITION [port: default, barrier: FULL]
+Pipeline #13: PARTITION (id=18)
+  Input: <- Pipeline #12 [on: PARTITION (id=18), port: default, barrier: FULL]
+  Dependencies: Pipeline #12
+  Output: -> MERGE_GROUP_BY [port: default, barrier: FULL]
+Pipeline #14: MERGE_GROUP_BY (id=19) -> PROJECTION (id=20) -> PROJECTION (id=21) -> TOP_N (id=22)
+  Input: <- Pipeline #13 [on: MERGE_GROUP_BY (id=19), port: default, barrier: FULL]
+  Dependencies: Pipeline #13
+  Output: -> MERGE_TOP_N [port: default, barrier: FULL]
+Pipeline #15: MERGE_TOP_N (id=23) -> RESULT_COLLECTOR (id=24)
+  Input: <- Pipeline #14 [on: MERGE_TOP_N (id=23), port: default, barrier: FULL]
+  Dependencies: Pipeline #14
+
+=== Query Plan DAG ===
+┌──────────────────────────┐                                                        
+│ Pipeline #15             │                                                        
+│ RESULT_COLLECTOR (id=24) │                                                        
+│ MERGE_TOP_N (id=23)      │                                                        
+│ Input(#14): FULL         │                                                        
+└────────────┬─────────────┘                                                        
+             │                                                                      
+┌──────────────────────────┐                                                        
+│ Pipeline #14             │                                                        
+│ TOP_N (id=22)            │                                                        
+│ PROJECTION (id=21)       │                                                        
+│ PROJECTION (id=20)       │                                                        
+│ MERGE_GROUP_BY (id=19)   │                                                        
+│ Input(#13): FULL         │                                                        
+└────────────┬─────────────┘                                                        
+             │                                                                      
+┌──────────────────────────┐                                                        
+│ Pipeline #13             │                                                        
+│ PARTITION (id=18)        │                                                        
+│ Input(#12): FULL         │                                                        
+└────────────┬─────────────┘                                                        
+             │                                                                      
+┌──────────────────────────┐                                                        
+│ Pipeline #12             │                                                        
+│ HASH_GROUP_BY (id=17)    │                                                        
+│ PROJECTION (id=16)       │                                                        
+│ HASH_JOIN (id=15)        │                                                        
+│   type: INNER            │                                                        
+│ Input(#8): PARTIAL       │                                                        
+│ Input(#11): PARTIAL      │                                                        
+└────────────┬─────────────┘                                                        
+             ┌───────────────────────────────────────────────────────┐              
+             │                                                       │              
+┌──────────────────────────┐                            ┌──────────────────────────┐
+│ Pipeline #8              │                            │ Pipeline #11             │
+│ CONCAT (id=10)           │                            │ CONCAT (id=14)           │
+│ Input(#7): PARTIAL       │                            │ Input(#10): PARTIAL      │
+└────────────┬─────────────┘                            └────────────┬─────────────┘
+             │                                                       │              
+┌──────────────────────────┐                            ┌──────────────────────────┐
+│ Pipeline #7              │                            │ Pipeline #10             │
+│ PARTITION (id=9)         │                            │ PARTITION (id=13)        │
+│ Input(#6): FULL          │                            │ Input(#9): PARTIAL       │
+└────────────┬─────────────┘                            └────────────┬─────────────┘
+             │                                                       │              
+┌──────────────────────────┐                            ┌──────────────────────────┐
+│ Pipeline #6              │                            │ Pipeline #9              │
+│ HASH_JOIN (id=8)         │                            │ DYNAMIC_FILTER (id=12)   │
+│   type: INNER            │                            │ GPU_SCAN (id=11)         │
+│ Input(#2): PARTIAL       │                            │                          │
+│ Input(#5): PARTIAL       │                            │                          │
+└────────────┬─────────────┘                            └──────────────────────────┘
+             ┌───────────────────────────┐                                          
+             │                           │                                          
+┌──────────────────────────┐┌──────────────────────────┐                            
+│ Pipeline #2              ││ Pipeline #5              │                            
+│ CONCAT (id=3)            ││ CONCAT (id=7)            │                            
+│ Input(#1): PARTIAL       ││ Input(#4): PARTIAL       │                            
+└────────────┬─────────────┘└────────────┬─────────────┘                            
+             │                           │                                          
+┌──────────────────────────┐┌──────────────────────────┐                            
+│ Pipeline #1              ││ Pipeline #4              │                            
+│ PARTITION (id=2)         ││ PARTITION (id=6)         │                            
+│ Input(#0): FULL          ││ Input(#3): PARTIAL       │                            
+└────────────┬─────────────┘└────────────┬─────────────┘                            
+             │                           │                                          
+┌──────────────────────────┐┌──────────────────────────┐                            
+│ Pipeline #0              ││ Pipeline #3              │                            
+│ FILTER (id=1)            ││ DYNAMIC_FILTER (id=5)    │                            
+│ GPU_SCAN (id=0)          ││ GPU_SCAN (id=4)          │                            
+└──────────────────────────┘└──────────────────────────┘                            
+
+[2026-11-29 01:58:37.717] [info] [sirius_engine.cpp:263] query 11 telemetry_query=01a2250693957298852d8ff9d5f86f99
+[2026-11-29 01:58:37.717] [info] [sirius_scan_manager.cpp:1648] [sirius_scan_manager] cache summary: fs_cache: global[reads=21788 hits=0 h2d=0 miss=60861 evictions=0] last_cycle[reads=0 hits=0 h2d=0 miss=0 evictions=0]
+[2026-11-29 01:58:37.718] [info] [sirius_scan_manager.cpp:4511] [sirius_scan_manager] assigned pinned entry 'customer' to operator '0'
+[2026-11-29 01:58:37.718] [info] [sirius_scan_manager.cpp:4511] [sirius_scan_manager] assigned pinned entry 'orders' to operator '4'
+[2026-11-29 01:58:37.718] [info] [sirius_scan_manager.cpp:4511] [sirius_scan_manager] assigned pinned entry 'lineitem' to operator '11'
+[2026-11-29 01:58:37.718] [info] [sirius_scan_manager.cpp:947] [late-mat] operator 0: not deferring — the pinned entry is not device-resident
+[2026-11-29 01:58:37.718] [info] [sirius_scan_manager.cpp:947] [late-mat] operator 4: not deferring — the pinned entry is not device-resident
+[2026-11-29 01:58:37.718] [info] [sirius_scan_manager.cpp:947] [late-mat] operator 11: not deferring — the pinned entry is not device-resident
+[2026-11-29 01:58:37.723] [info] [dynamic_filter_publisher.cpp:1097] [dynamic_filter_publication_session] construction started: 1 key(s), 1 batch(es) on 4 GPU(s).
+[2026-11-29 01:58:37.726] [info] [dynamic_filter_publisher.cpp:751] [dynamic_filter_publication_session] constructed filters published (Bloom arrays: peer copies and pinned HOST memory): 1 filter(s) pushed to 1 target(s), 2.8 ms after the final contribution.
+[2026-11-29 01:58:37.726] [info] [early_probe_activation.cpp:269] [early_probe] join 8 activated verdict=open evaluations=1 filter_plan=true started_consumers=1 pending_channels=0 demand_gib=0.335 headroom_gib=8.773
+[2026-11-29 01:58:37.729] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:3] memory pressure: requesting downgrade of 3367799691 bytes (monitor request #24)
+[2026-11-29 01:58:37.729] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:3] request done: 0 batches, 0 bytes in 0.01 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:37.729] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:2] memory pressure: requesting downgrade of 3607828183 bytes (monitor request #27)
+[2026-11-29 01:58:37.729] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:2] request done: 0 batches, 0 bytes in 0.01 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:37.739] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:3] memory pressure: requesting downgrade of 3367799691 bytes (monitor request #25)
+[2026-11-29 01:58:37.739] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:3] request done: 0 batches, 0 bytes in 0.00 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:37.739] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:2] memory pressure: requesting downgrade of 3367799691 bytes (monitor request #28)
+[2026-11-29 01:58:37.744] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:2] request done: 1 batches, 120014276 bytes in 4.22 ms (27152.1 MB/s), satisfied=false | to_host: 1/120014276 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:37.749] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:3] memory pressure: requesting downgrade of 3367799691 bytes (monitor request #26)
+[2026-11-29 01:58:37.749] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:3] request done: 0 batches, 0 bytes in 0.00 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:37.750] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:2] memory pressure: requesting downgrade of 3247785355 bytes (monitor request #29)
+[2026-11-29 01:58:37.750] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:2] request done: 0 batches, 0 bytes in 0.00 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:37.759] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:3] memory pressure: requesting downgrade of 3367799691 bytes (monitor request #27)
+[2026-11-29 01:58:37.759] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:3] request done: 0 batches, 0 bytes in 0.00 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:37.760] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:2] memory pressure: requesting downgrade of 3247785355 bytes (monitor request #30)
+[2026-11-29 01:58:37.760] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:2] request done: 0 batches, 0 bytes in 0.00 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:37.770] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:3] memory pressure: requesting downgrade of 3367799691 bytes (monitor request #28)
+[2026-11-29 01:58:37.770] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:3] request done: 0 batches, 0 bytes in 0.00 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:37.770] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:2] memory pressure: requesting downgrade of 3247785355 bytes (monitor request #31)
+[2026-11-29 01:58:37.770] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:2] request done: 0 batches, 0 bytes in 0.00 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:37.780] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:1] memory pressure: requesting downgrade of 3655662731 bytes (monitor request #28)
+[2026-11-29 01:58:37.780] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:2] memory pressure: requesting downgrade of 3535717515 bytes (monitor request #32)
+[2026-11-29 01:58:37.780] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:0] memory pressure: requesting downgrade of 3655604875 bytes (monitor request #31)
+[2026-11-29 01:58:37.789] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:2] request done: 1 batches, 287931600 bytes in 9.24 ms (29711.4 MB/s), satisfied=false | to_host: 1/287931600 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:37.790] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:2] memory pressure: requesting downgrade of 3247785355 bytes (monitor request #33)
+[2026-11-29 01:58:37.790] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:2] request done: 0 batches, 0 bytes in 0.00 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:37.795] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:1] request done: 2 batches, 407876966 bytes in 15.67 ms (24819.7 MB/s), satisfied=false | to_host: 2/407876966 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:37.796] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:0] request done: 2 batches, 407818811 bytes in 15.61 ms (24920.9 MB/s), satisfied=false | to_host: 2/407818811 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:37.800] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:1] memory pressure: requesting downgrade of 3247785355 bytes (monitor request #29)
+[2026-11-29 01:58:37.800] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:1] request done: 0 batches, 0 bytes in 0.00 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:37.800] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:2] memory pressure: requesting downgrade of 3247785355 bytes (monitor request #34)
+[2026-11-29 01:58:37.800] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:2] request done: 0 batches, 0 bytes in 0.00 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:37.800] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:0] memory pressure: requesting downgrade of 3247785355 bytes (monitor request #32)
+[2026-11-29 01:58:37.800] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:0] request done: 0 batches, 0 bytes in 0.00 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:37.810] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:1] memory pressure: requesting downgrade of 3247785355 bytes (monitor request #30)
+[2026-11-29 01:58:37.810] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:1] request done: 0 batches, 0 bytes in 0.00 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:37.810] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:2] memory pressure: requesting downgrade of 3247785355 bytes (monitor request #35)
+[2026-11-29 01:58:37.810] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:2] request done: 0 batches, 0 bytes in 0.00 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:37.810] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:0] memory pressure: requesting downgrade of 3247785355 bytes (monitor request #33)
+[2026-11-29 01:58:37.810] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:0] request done: 0 batches, 0 bytes in 0.00 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:37.820] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:1] memory pressure: requesting downgrade of 3247785355 bytes (monitor request #31)
+[2026-11-29 01:58:37.820] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:1] request done: 0 batches, 0 bytes in 0.00 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:37.820] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:0] memory pressure: requesting downgrade of 3247785355 bytes (monitor request #34)
+[2026-11-29 01:58:37.820] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:0] request done: 0 batches, 0 bytes in 0.00 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:37.822] [warning] [sirius_physical_hash_join.cpp:1332] In sirius_physical_hash_join:get_next_task_input_data_for_build_probe: no schedulable partition (build/probe already drained) in operator 8
+[2026-11-29 01:58:37.828] [warning] [sirius_physical_hash_join.cpp:1332] In sirius_physical_hash_join:get_next_task_input_data_for_build_probe: no schedulable partition (build/probe already drained) in operator 8
+[2026-11-29 01:58:37.833] [warning] [sirius_physical_hash_join.cpp:1332] In sirius_physical_hash_join:get_next_task_input_data_for_build_probe: no schedulable partition (build/probe already drained) in operator 8
+[2026-11-29 01:58:37.850] [info] [dynamic_filter_publisher.cpp:1097] [dynamic_filter_publication_session] construction started: 1 key(s), 4 batch(es) on 4 GPU(s).
+[2026-11-29 01:58:37.870] [info] [dynamic_filter_publisher.cpp:751] [dynamic_filter_publication_session] constructed filters published (Bloom arrays: peer copies and pinned HOST memory): 1 filter(s) pushed to 1 target(s), 19.9 ms after the final contribution.
+[2026-11-29 01:58:37.870] [info] [early_probe_activation.cpp:269] [early_probe] join 15 closed verdict=memory_refused evaluations=1 filter_plan=true started_consumers=1 pending_channels=0 demand_gib=11.793 headroom_gib=8.077
+[2026-11-29 01:58:38.051] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:3] memory pressure: requesting downgrade of 4059561242 bytes (monitor request #29)
+[2026-11-29 01:58:38.081] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:1] memory pressure: requesting downgrade of 4071905232 bytes (monitor request #32)
+[2026-11-29 01:58:38.082] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:2] memory pressure: requesting downgrade of 4070746556 bytes (monitor request #36)
+[2026-11-29 01:58:38.082] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:0] memory pressure: requesting downgrade of 4070095402 bytes (monitor request #35)
+[2026-11-29 01:58:38.127] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:3] request done: 3 batches, 2231232394 bytes in 76.17 ms (27937.0 MB/s), satisfied=false | to_host: 3/2231232394 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:38.132] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:3] memory pressure: requesting downgrade of 3974473662 bytes (monitor request #30)
+[2026-11-29 01:58:38.133] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:3] request done: 2 batches, 25349520 bytes in 1.25 ms (19360.8 MB/s), satisfied=false | to_host: 2/25349520 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:38.142] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:3] memory pressure: requesting downgrade of 3949123006 bytes (monitor request #31)
+[2026-11-29 01:58:38.142] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:3] request done: 0 batches, 0 bytes in 0.00 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:38.152] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:3] memory pressure: requesting downgrade of 3949123006 bytes (monitor request #32)
+[2026-11-29 01:58:38.152] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:3] request done: 0 batches, 0 bytes in 0.00 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:38.159] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:2] request done: 4 batches, 2243900714 bytes in 77.00 ms (27790.4 MB/s), satisfied=false | to_host: 4/2243900714 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:38.162] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:3] memory pressure: requesting downgrade of 3961348684 bytes (monitor request #33)
+[2026-11-29 01:58:38.162] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:2] memory pressure: requesting downgrade of 3973946022 bytes (monitor request #37)
+[2026-11-29 01:58:38.162] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:3] request done: 1 batches, 12659424 bytes in 0.53 ms (22966.8 MB/s), satisfied=false | to_host: 1/12659424 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:38.163] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:2] request done: 2 batches, 25361232 bytes in 1.06 ms (22769.8 MB/s), satisfied=false | to_host: 2/25361232 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:38.172] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:0] request done: 4 batches, 2243954378 bytes in 89.80 ms (23830.6 MB/s), satisfied=false | to_host: 4/2243954378 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:38.172] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:1] request done: 4 batches, 2244024586 bytes in 90.23 ms (23718.5 MB/s), satisfied=false | to_host: 4/2244024586 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:38.172] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:3] memory pressure: requesting downgrade of 3948688972 bytes (monitor request #34)
+[2026-11-29 01:58:38.172] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:3] request done: 0 batches, 0 bytes in 0.01 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:38.172] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:1] memory pressure: requesting downgrade of 3973498964 bytes (monitor request #33)
+[2026-11-29 01:58:38.172] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:2] memory pressure: requesting downgrade of 3948584614 bytes (monitor request #38)
+[2026-11-29 01:58:38.172] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:2] request done: 0 batches, 0 bytes in 0.01 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:38.172] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:0] memory pressure: requesting downgrade of 3973674458 bytes (monitor request #36)
+[2026-11-29 01:58:38.173] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:1] request done: 2 batches, 25339216 bytes in 1.11 ms (21756.1 MB/s), satisfied=false | to_host: 2/25339216 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:38.174] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:0] request done: 2 batches, 25367840 bytes in 1.30 ms (18658.4 MB/s), satisfied=false | to_host: 2/25367840 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:38.182] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:3] memory pressure: requesting downgrade of 3948688972 bytes (monitor request #35)
+[2026-11-29 01:58:38.182] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:3] request done: 0 batches, 0 bytes in 0.01 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:38.182] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:2] memory pressure: requesting downgrade of 3948584614 bytes (monitor request #39)
+[2026-11-29 01:58:38.182] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:1] memory pressure: requesting downgrade of 3948158548 bytes (monitor request #34)
+[2026-11-29 01:58:38.182] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:2] request done: 0 batches, 0 bytes in 0.00 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:38.182] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:1] request done: 0 batches, 0 bytes in 0.01 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:38.182] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:0] memory pressure: requesting downgrade of 3948305882 bytes (monitor request #37)
+[2026-11-29 01:58:38.182] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:0] request done: 0 batches, 0 bytes in 0.01 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:38.192] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:3] memory pressure: requesting downgrade of 3961272308 bytes (monitor request #36)
+[2026-11-29 01:58:38.192] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:2] memory pressure: requesting downgrade of 3961368892 bytes (monitor request #40)
+[2026-11-29 01:58:38.192] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:1] memory pressure: requesting downgrade of 3948158548 bytes (monitor request #35)
+[2026-11-29 01:58:38.192] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:1] request done: 0 batches, 0 bytes in 0.01 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:38.192] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:0] memory pressure: requesting downgrade of 3948305882 bytes (monitor request #38)
+[2026-11-29 01:58:38.193] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:0] request done: 0 batches, 0 bytes in 0.01 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:38.193] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:2] request done: 1 batches, 12710656 bytes in 0.47 ms (25796.1 MB/s), satisfied=false | to_host: 1/12710656 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:38.202] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:2] memory pressure: requesting downgrade of 3948657980 bytes (monitor request #41)
+[2026-11-29 01:58:38.202] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:1] memory pressure: requesting downgrade of 3948158548 bytes (monitor request #36)
+[2026-11-29 01:58:38.202] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:2] request done: 0 batches, 0 bytes in 0.01 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:38.202] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:1] request done: 0 batches, 0 bytes in 0.01 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:38.203] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:0] memory pressure: requesting downgrade of 3948305882 bytes (monitor request #39)
+[2026-11-29 01:58:38.203] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:0] request done: 0 batches, 0 bytes in 0.01 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:38.212] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:2] memory pressure: requesting downgrade of 3948657980 bytes (monitor request #42)
+[2026-11-29 01:58:38.212] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:1] memory pressure: requesting downgrade of 3961146828 bytes (monitor request #37)
+[2026-11-29 01:58:38.212] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:2] request done: 0 batches, 0 bytes in 0.01 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:38.213] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:0] memory pressure: requesting downgrade of 3961309974 bytes (monitor request #40)
+[2026-11-29 01:58:38.222] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:2] memory pressure: requesting downgrade of 3961300140 bytes (monitor request #43)
+[2026-11-29 01:58:38.246] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:3] request done: 1 batches, 12656512 bytes in 54.07 ms (223.2 MB/s), satisfied=false | to_host: 1/12656512 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:38.260] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:1] request done: 1 batches, 12716784 bytes in 47.53 ms (255.1 MB/s), satisfied=false | to_host: 1/12716784 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:38.276] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:2] request done: 1 batches, 12665376 bytes in 53.80 ms (224.5 MB/s), satisfied=false | to_host: 1/12665376 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:38.288] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:0] request done: 1 batches, 12670016 bytes in 75.86 ms (159.3 MB/s), satisfied=false | to_host: 1/12670016 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:38.347] [warning] [sirius_physical_hash_join.cpp:1332] In sirius_physical_hash_join:get_next_task_input_data_for_build_probe: no schedulable partition (build/probe already drained) in operator 15
+[2026-11-29 01:58:38.347] [warning] [sirius_physical_hash_join.cpp:1332] In sirius_physical_hash_join:get_next_task_input_data_for_build_probe: no schedulable partition (build/probe already drained) in operator 15
+[2026-11-29 01:58:38.470] [info] [readahead_scan_manager.cpp:159] [readahead] issued=0[prefetched=0 wait_for_prefetch=0] skipped=0[memory_pressure=0 fell_behind=0 nothing_to_issue=0] candidates=0[dropped_expired=0 dropped_fell_behind=0] operators_drained=3 pacing[memory_retries=0 idle_polls=2 gate_timeouts=0] executor_reads=0[borrowed=0]
+[2026-11-29 01:58:38.470] [info] [sirius_context.cpp:659] QueryEnd
+[2026-11-29 01:58:38.470] [info] [readahead_scan_manager.cpp:159] [readahead] issued=0[prefetched=0 wait_for_prefetch=0] skipped=0[memory_pressure=0 fell_behind=0 nothing_to_issue=0] candidates=0[dropped_expired=0 dropped_fell_behind=0] operators_drained=3 pacing[memory_retries=0 idle_polls=2 gate_timeouts=0] executor_reads=0[borrowed=0]
+[2026-11-29 01:58:38.470] [info] [sirius_context.cpp:292] [host_pool] HOST:0 QueryEnd instance=0x790fd1596db0 connection=1 window=11 query=21 allocated=72859254784 bytes peak=82039537664 bytes free_blocks=8791
+[2026-11-29 01:58:38.470] [info] [sirius_context.cpp:307] [gpu_pool] GPU:0 QueryEnd instance=0x790fd1596db0 connection=1 window=11 query=21 allocated=0 bytes peak=15830501528 bytes reserved=0 bytes
+[2026-11-29 01:58:38.470] [info] [sirius_context.cpp:307] [gpu_pool] GPU:1 QueryEnd instance=0x790fd1596db0 connection=1 window=11 query=21 allocated=0 bytes peak=15843103506 bytes reserved=0 bytes
+[2026-11-29 01:58:38.470] [info] [sirius_context.cpp:307] [gpu_pool] GPU:2 QueryEnd instance=0x790fd1596db0 connection=1 window=11 query=21 allocated=0 bytes peak=15843709316 bytes reserved=0 bytes
+[2026-11-29 01:58:38.470] [info] [sirius_context.cpp:307] [gpu_pool] GPU:3 QueryEnd instance=0x790fd1596db0 connection=1 window=11 query=21 allocated=0 bytes peak=15843887470 bytes reserved=0 bytes
+[2026-11-29 01:58:38.470] [info] [sirius_context.cpp:794] [window] end instance=0x790fd1596db0 connection=1 window=11 query=21 outcome=ok
+[2026-11-29 01:58:38.470] [info] [physical_sirius_execution.cpp:613] Transparent GPU execution: query completed
+[2026-11-29 01:58:38.471] [info] [sirius_context.cpp:369] QueryBegin: instance=0x790fd1596db0 connection=1 query=22 SQL: SET gpu_execution = true;
+[2026-11-29 01:58:38.472] [info] [sirius_context.cpp:369] QueryBegin: instance=0x790fd1596db0 connection=1 query=23 SQL: select l.l_orderkey, sum(l.l_extendedprice * (1 - l.l_discount)) as revenue, o.o_orderdate, o.o_shippriority from customer c, orders o, lineitem l where c.c_mktsegment = 'HOUSEHOLD' and c.c_custkey = o.o_custkey and l.l_orderkey = o.o_orderkey and o.o_orderdate < date '1995-03-25' and l.l_shipdate > date '1995-03-25' group by l.l_orderkey, o.o_orderdate, o.o_shippriority order by revenue desc, o.o_orderdate limit 10
+[2026-11-29 01:58:38.480] [info] [sirius_plan_comparison_join.cpp:842] [sirius_plan_comparison_join] Wired hash join with 1 dynamic-filter probe target(s) (1 scan-bound, 0 join-edge; evidence=filtered; build est 29999970 rows).
+[2026-11-29 01:58:38.480] [info] [sirius_plan_comparison_join.cpp:842] [sirius_plan_comparison_join] Wired hash join with 1 dynamic-filter probe target(s) (1 scan-bound, 0 join-edge; evidence=filtered; build est 59999918 rows).
+[2026-11-29 01:58:38.481] [info] [sirius_context.cpp:2311] Transparent execution: Sirius physical plan generated successfully
+[2026-11-29 01:58:38.481] [info] [sirius_context.cpp:2349] Transparent execution: physical plan replaced with GPU operator
+[2026-11-29 01:58:38.481] [info] [physical_sirius_execution.cpp:260] Transparent GPU execution: executing query
+[2026-11-29 01:58:38.481] [info] [sirius_context.cpp:794] [window] begin instance=0x790fd1596db0 connection=1 window=13 query=23 outcome=-
+[2026-11-29 01:58:38.481] [info] [sirius_context.cpp:292] [host_pool] HOST:0 QueryBegin instance=0x790fd1596db0 connection=1 window=13 query=23 allocated=72859254784 bytes peak=82039537664 bytes free_blocks=8791
+[2026-11-29 01:58:38.481] [info] [sirius_context.cpp:307] [gpu_pool] GPU:0 QueryBegin instance=0x790fd1596db0 connection=1 window=13 query=23 allocated=0 bytes peak=15830501528 bytes reserved=0 bytes
+[2026-11-29 01:58:38.481] [info] [sirius_context.cpp:307] [gpu_pool] GPU:1 QueryBegin instance=0x790fd1596db0 connection=1 window=13 query=23 allocated=0 bytes peak=15843103506 bytes reserved=0 bytes
+[2026-11-29 01:58:38.481] [info] [sirius_context.cpp:307] [gpu_pool] GPU:2 QueryBegin instance=0x790fd1596db0 connection=1 window=13 query=23 allocated=0 bytes peak=15843709316 bytes reserved=0 bytes
+[2026-11-29 01:58:38.481] [info] [sirius_context.cpp:307] [gpu_pool] GPU:3 QueryBegin instance=0x790fd1596db0 connection=1 window=13 query=23 allocated=0 bytes peak=15843887470 bytes reserved=0 bytes
+[2026-11-29 01:58:38.481] [info] [sirius_context.cpp:605] QueryBegin: transparent_execution
+[2026-11-29 01:58:38.481] [info] [physical_sirius_execution.cpp:355] Transparent execution: reusing finalize-validated Sirius plan
+[2026-11-29 01:58:38.481] [info] [sirius_engine.cpp:394] [gpu_alloc] query allocated 4 GPU(s): [0, 1, 2, 3]
+[2026-11-29 01:58:38.481] [info] [sirius_engine.cpp:446] Query Plan:
+=== Pipeline Overview ===
+Pipeline #0: GPU_SCAN (id=0) -> FILTER (id=1)
+  Output: -> PARTITION [port: default, barrier: FULL]
+Pipeline #1: PARTITION (id=2)
+  Input: <- Pipeline #0 [on: PARTITION (id=2), port: default, barrier: FULL]
+  Dependencies: Pipeline #0
+  Output: -> CONCAT [port: default, barrier: PARTIAL]
+Pipeline #2: CONCAT (id=3)
+  Input: <- Pipeline #1 [on: CONCAT (id=3), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #1
+  Output: -> HASH_JOIN [port: build, barrier: PARTIAL]
+Pipeline #3: GPU_SCAN (id=4) -> DYNAMIC_FILTER (id=5)
+  Output: -> PARTITION [port: default, barrier: PARTIAL]
+Pipeline #4: PARTITION (id=6)
+  Input: <- Pipeline #3 [on: PARTITION (id=6), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #3
+  Output: -> CONCAT [port: default, barrier: PARTIAL]
+Pipeline #5: CONCAT (id=7)
+  Input: <- Pipeline #4 [on: CONCAT (id=7), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #4
+  Output: -> HASH_JOIN [port: default, barrier: PARTIAL]
+Pipeline #6: HASH_JOIN (id=8)
+  Input: <- Pipeline #2 [on: HASH_JOIN (id=8), port: build, barrier: PARTIAL]
+  Input: <- Pipeline #5 [on: HASH_JOIN (id=8), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #2, Pipeline #5
+  Output: -> PARTITION [port: default, barrier: FULL]
+Pipeline #7: PARTITION (id=9)
+  Input: <- Pipeline #6 [on: PARTITION (id=9), port: default, barrier: FULL]
+  Dependencies: Pipeline #6
+  Output: -> CONCAT [port: default, barrier: PARTIAL]
+Pipeline #8: CONCAT (id=10)
+  Input: <- Pipeline #7 [on: CONCAT (id=10), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #7
+  Output: -> HASH_JOIN [port: build, barrier: PARTIAL]
+Pipeline #9: GPU_SCAN (id=11) -> DYNAMIC_FILTER (id=12)
+  Output: -> PARTITION [port: default, barrier: PARTIAL]
+Pipeline #10: PARTITION (id=13)
+  Input: <- Pipeline #9 [on: PARTITION (id=13), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #9
+  Output: -> CONCAT [port: default, barrier: PARTIAL]
+Pipeline #11: CONCAT (id=14)
+  Input: <- Pipeline #10 [on: CONCAT (id=14), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #10
+  Output: -> HASH_JOIN [port: default, barrier: PARTIAL]
+Pipeline #12: HASH_JOIN (id=15) -> PROJECTION (id=16) -> HASH_GROUP_BY (id=17)
+  Input: <- Pipeline #8 [on: HASH_JOIN (id=15), port: build, barrier: PARTIAL]
+  Input: <- Pipeline #11 [on: HASH_JOIN (id=15), port: default, barrier: PARTIAL]
+  Dependencies: Pipeline #8, Pipeline #11
+  Output: -> PARTITION [port: default, barrier: FULL]
+Pipeline #13: PARTITION (id=18)
+  Input: <- Pipeline #12 [on: PARTITION (id=18), port: default, barrier: FULL]
+  Dependencies: Pipeline #12
+  Output: -> MERGE_GROUP_BY [port: default, barrier: FULL]
+Pipeline #14: MERGE_GROUP_BY (id=19) -> PROJECTION (id=20) -> PROJECTION (id=21) -> TOP_N (id=22)
+  Input: <- Pipeline #13 [on: MERGE_GROUP_BY (id=19), port: default, barrier: FULL]
+  Dependencies: Pipeline #13
+  Output: -> MERGE_TOP_N [port: default, barrier: FULL]
+Pipeline #15: MERGE_TOP_N (id=23) -> RESULT_COLLECTOR (id=24)
+  Input: <- Pipeline #14 [on: MERGE_TOP_N (id=23), port: default, barrier: FULL]
+  Dependencies: Pipeline #14
+
+=== Query Plan DAG ===
+┌──────────────────────────┐                                                        
+│ Pipeline #15             │                                                        
+│ RESULT_COLLECTOR (id=24) │                                                        
+│ MERGE_TOP_N (id=23)      │                                                        
+│ Input(#14): FULL         │                                                        
+└────────────┬─────────────┘                                                        
+             │                                                                      
+┌──────────────────────────┐                                                        
+│ Pipeline #14             │                                                        
+│ TOP_N (id=22)            │                                                        
+│ PROJECTION (id=21)       │                                                        
+│ PROJECTION (id=20)       │                                                        
+│ MERGE_GROUP_BY (id=19)   │                                                        
+│ Input(#13): FULL         │                                                        
+└────────────┬─────────────┘                                                        
+             │                                                                      
+┌──────────────────────────┐                                                        
+│ Pipeline #13             │                                                        
+│ PARTITION (id=18)        │                                                        
+│ Input(#12): FULL         │                                                        
+└────────────┬─────────────┘                                                        
+             │                                                                      
+┌──────────────────────────┐                                                        
+│ Pipeline #12             │                                                        
+│ HASH_GROUP_BY (id=17)    │                                                        
+│ PROJECTION (id=16)       │                                                        
+│ HASH_JOIN (id=15)        │                                                        
+│   type: INNER            │                                                        
+│ Input(#8): PARTIAL       │                                                        
+│ Input(#11): PARTIAL      │                                                        
+└────────────┬─────────────┘                                                        
+             ┌───────────────────────────────────────────────────────┐              
+             │                                                       │              
+┌──────────────────────────┐                            ┌──────────────────────────┐
+│ Pipeline #8              │                            │ Pipeline #11             │
+│ CONCAT (id=10)           │                            │ CONCAT (id=14)           │
+│ Input(#7): PARTIAL       │                            │ Input(#10): PARTIAL      │
+└────────────┬─────────────┘                            └────────────┬─────────────┘
+             │                                                       │              
+┌──────────────────────────┐                            ┌──────────────────────────┐
+│ Pipeline #7              │                            │ Pipeline #10             │
+│ PARTITION (id=9)         │                            │ PARTITION (id=13)        │
+│ Input(#6): FULL          │                            │ Input(#9): PARTIAL       │
+└────────────┬─────────────┘                            └────────────┬─────────────┘
+             │                                                       │              
+┌──────────────────────────┐                            ┌──────────────────────────┐
+│ Pipeline #6              │                            │ Pipeline #9              │
+│ HASH_JOIN (id=8)         │                            │ DYNAMIC_FILTER (id=12)   │
+│   type: INNER            │                            │ GPU_SCAN (id=11)         │
+│ Input(#2): PARTIAL       │                            │                          │
+│ Input(#5): PARTIAL       │                            │                          │
+└────────────┬─────────────┘                            └──────────────────────────┘
+             ┌───────────────────────────┐                                          
+             │                           │                                          
+┌──────────────────────────┐┌──────────────────────────┐                            
+│ Pipeline #2              ││ Pipeline #5              │                            
+│ CONCAT (id=3)            ││ CONCAT (id=7)            │                            
+│ Input(#1): PARTIAL       ││ Input(#4): PARTIAL       │                            
+└────────────┬─────────────┘└────────────┬─────────────┘                            
+             │                           │                                          
+┌──────────────────────────┐┌──────────────────────────┐                            
+│ Pipeline #1              ││ Pipeline #4              │                            
+│ PARTITION (id=2)         ││ PARTITION (id=6)         │                            
+│ Input(#0): FULL          ││ Input(#3): PARTIAL       │                            
+└────────────┬─────────────┘└────────────┬─────────────┘                            
+             │                           │                                          
+┌──────────────────────────┐┌──────────────────────────┐                            
+│ Pipeline #0              ││ Pipeline #3              │                            
+│ FILTER (id=1)            ││ DYNAMIC_FILTER (id=5)    │                            
+│ GPU_SCAN (id=0)          ││ GPU_SCAN (id=4)          │                            
+└──────────────────────────┘└──────────────────────────┘                            
+
+[2026-11-29 01:58:38.481] [info] [sirius_engine.cpp:263] query 13 telemetry_query=01a22506969177e4919e11a76a7e1b4d
+[2026-11-29 01:58:38.481] [info] [sirius_scan_manager.cpp:1648] [sirius_scan_manager] cache summary: fs_cache: global[reads=21788 hits=0 h2d=0 miss=60861 evictions=0] last_cycle[reads=0 hits=0 h2d=0 miss=0 evictions=0]
+[2026-11-29 01:58:38.481] [info] [sirius_scan_manager.cpp:4511] [sirius_scan_manager] assigned pinned entry 'customer' to operator '0'
+[2026-11-29 01:58:38.481] [info] [sirius_scan_manager.cpp:4511] [sirius_scan_manager] assigned pinned entry 'orders' to operator '4'
+[2026-11-29 01:58:38.482] [info] [sirius_scan_manager.cpp:4511] [sirius_scan_manager] assigned pinned entry 'lineitem' to operator '11'
+[2026-11-29 01:58:38.482] [info] [sirius_scan_manager.cpp:947] [late-mat] operator 0: not deferring — the pinned entry is not device-resident
+[2026-11-29 01:58:38.482] [info] [sirius_scan_manager.cpp:947] [late-mat] operator 4: not deferring — the pinned entry is not device-resident
+[2026-11-29 01:58:38.482] [info] [sirius_scan_manager.cpp:947] [late-mat] operator 11: not deferring — the pinned entry is not device-resident
+[2026-11-29 01:58:38.486] [info] [dynamic_filter_publisher.cpp:1097] [dynamic_filter_publication_session] construction started: 1 key(s), 1 batch(es) on 4 GPU(s).
+[2026-11-29 01:58:38.489] [info] [dynamic_filter_publisher.cpp:751] [dynamic_filter_publication_session] constructed filters published (Bloom arrays: peer copies and pinned HOST memory): 1 filter(s) pushed to 1 target(s), 2.8 ms after the final contribution.
+[2026-11-29 01:58:38.489] [info] [early_probe_activation.cpp:269] [early_probe] join 8 activated verdict=open evaluations=1 filter_plan=true started_consumers=1 pending_channels=0 demand_gib=0.335 headroom_gib=8.773
+[2026-11-29 01:58:38.494] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:3] memory pressure: requesting downgrade of 3607828183 bytes (monitor request #37)
+[2026-11-29 01:58:38.494] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:3] request done: 0 batches, 0 bytes in 0.01 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:38.494] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:0] memory pressure: requesting downgrade of 3367799691 bytes (monitor request #41)
+[2026-11-29 01:58:38.494] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:0] request done: 0 batches, 0 bytes in 0.01 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:38.504] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:3] memory pressure: requesting downgrade of 3607828183 bytes (monitor request #38)
+[2026-11-29 01:58:38.504] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:3] request done: 0 batches, 0 bytes in 0.00 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:38.504] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:0] memory pressure: requesting downgrade of 3367799691 bytes (monitor request #42)
+[2026-11-29 01:58:38.504] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:0] request done: 0 batches, 0 bytes in 0.00 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:38.514] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:3] memory pressure: requesting downgrade of 3607828183 bytes (monitor request #39)
+[2026-11-29 01:58:38.514] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:3] request done: 0 batches, 0 bytes in 0.00 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:38.514] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:0] memory pressure: requesting downgrade of 3367799691 bytes (monitor request #43)
+[2026-11-29 01:58:38.514] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:0] request done: 0 batches, 0 bytes in 0.00 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:38.524] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:3] memory pressure: requesting downgrade of 3607828183 bytes (monitor request #40)
+[2026-11-29 01:58:38.524] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:3] request done: 0 batches, 0 bytes in 0.00 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:38.524] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:0] memory pressure: requesting downgrade of 3367799691 bytes (monitor request #44)
+[2026-11-29 01:58:38.524] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:0] request done: 0 batches, 0 bytes in 0.00 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:38.534] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:3] memory pressure: requesting downgrade of 3655731851 bytes (monitor request #41)
+[2026-11-29 01:58:38.534] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:2] memory pressure: requesting downgrade of 3655662731 bytes (monitor request #44)
+[2026-11-29 01:58:38.534] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:1] memory pressure: requesting downgrade of 3655604875 bytes (monitor request #38)
+[2026-11-29 01:58:38.535] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:0] memory pressure: requesting downgrade of 3367799691 bytes (monitor request #45)
+[2026-11-29 01:58:38.539] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:0] request done: 1 batches, 120014276 bytes in 4.48 ms (25555.8 MB/s), satisfied=false | to_host: 1/120014276 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:38.539] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:3] request done: 1 batches, 120014276 bytes in 5.22 ms (21935.1 MB/s), satisfied=false | to_host: 1/120014276 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:38.544] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:3] memory pressure: requesting downgrade of 3535717515 bytes (monitor request #42)
+[2026-11-29 01:58:38.548] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:1] request done: 2 batches, 407818811 bytes in 13.57 ms (28660.9 MB/s), satisfied=false | to_host: 2/407818811 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:38.549] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:2] request done: 2 batches, 407876966 bytes in 14.98 ms (25960.8 MB/s), satisfied=false | to_host: 2/407876966 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:38.554] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:3] request done: 1 batches, 287931600 bytes in 9.71 ms (28276.2 MB/s), satisfied=false | to_host: 1/287931600 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:38.554] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:3] memory pressure: requesting downgrade of 3247785355 bytes (monitor request #43)
+[2026-11-29 01:58:38.554] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:3] request done: 0 batches, 0 bytes in 0.00 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:38.554] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:2] memory pressure: requesting downgrade of 3247785355 bytes (monitor request #45)
+[2026-11-29 01:58:38.554] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:2] request done: 0 batches, 0 bytes in 0.00 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:38.554] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:1] memory pressure: requesting downgrade of 3247785355 bytes (monitor request #39)
+[2026-11-29 01:58:38.554] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:1] request done: 0 batches, 0 bytes in 0.00 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:38.564] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:3] memory pressure: requesting downgrade of 3247785355 bytes (monitor request #44)
+[2026-11-29 01:58:38.564] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:3] request done: 0 batches, 0 bytes in 0.00 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:38.564] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:2] memory pressure: requesting downgrade of 3247785355 bytes (monitor request #46)
+[2026-11-29 01:58:38.564] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:2] request done: 0 batches, 0 bytes in 0.00 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:38.564] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:1] memory pressure: requesting downgrade of 3247785355 bytes (monitor request #40)
+[2026-11-29 01:58:38.564] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:1] request done: 0 batches, 0 bytes in 0.00 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:38.574] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:3] memory pressure: requesting downgrade of 3247785355 bytes (monitor request #45)
+[2026-11-29 01:58:38.574] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:3] request done: 0 batches, 0 bytes in 0.00 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:38.574] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:2] memory pressure: requesting downgrade of 3247785355 bytes (monitor request #47)
+[2026-11-29 01:58:38.574] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:2] request done: 0 batches, 0 bytes in 0.00 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:38.575] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:1] memory pressure: requesting downgrade of 3247785355 bytes (monitor request #41)
+[2026-11-29 01:58:38.575] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:1] request done: 0 batches, 0 bytes in 0.00 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:38.584] [warning] [sirius_physical_hash_join.cpp:1332] In sirius_physical_hash_join:get_next_task_input_data_for_build_probe: no schedulable partition (build/probe already drained) in operator 8
+[2026-11-29 01:58:38.591] [warning] [sirius_physical_hash_join.cpp:1332] In sirius_physical_hash_join:get_next_task_input_data_for_build_probe: no schedulable partition (build/probe already drained) in operator 8
+[2026-11-29 01:58:38.594] [warning] [sirius_physical_hash_join.cpp:1332] In sirius_physical_hash_join:get_next_task_input_data_for_build_probe: no schedulable partition (build/probe already drained) in operator 8
+[2026-11-29 01:58:38.611] [info] [dynamic_filter_publisher.cpp:1097] [dynamic_filter_publication_session] construction started: 1 key(s), 4 batch(es) on 4 GPU(s).
+[2026-11-29 01:58:38.632] [info] [dynamic_filter_publisher.cpp:751] [dynamic_filter_publication_session] constructed filters published (Bloom arrays: peer copies and pinned HOST memory): 1 filter(s) pushed to 1 target(s), 20.0 ms after the final contribution.
+[2026-11-29 01:58:38.632] [info] [early_probe_activation.cpp:269] [early_probe] join 15 closed verdict=memory_refused evaluations=1 filter_plan=true started_consumers=1 pending_channels=0 demand_gib=11.872 headroom_gib=8.077
+[2026-11-29 01:58:38.806] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:0] memory pressure: requesting downgrade of 4059561242 bytes (monitor request #46)
+[2026-11-29 01:58:38.836] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:2] memory pressure: requesting downgrade of 4071905232 bytes (monitor request #48)
+[2026-11-29 01:58:38.836] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:1] memory pressure: requesting downgrade of 4070095402 bytes (monitor request #42)
+[2026-11-29 01:58:38.846] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:3] memory pressure: requesting downgrade of 4070746556 bytes (monitor request #46)
+[2026-11-29 01:58:38.883] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:0] request done: 3 batches, 2231232394 bytes in 76.55 ms (27797.5 MB/s), satisfied=false | to_host: 3/2231232394 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:38.887] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:0] memory pressure: requesting downgrade of 3974473662 bytes (monitor request #47)
+[2026-11-29 01:58:38.888] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:0] request done: 2 batches, 25349520 bytes in 1.24 ms (19555.1 MB/s), satisfied=false | to_host: 2/25349520 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:38.897] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:0] memory pressure: requesting downgrade of 3949123006 bytes (monitor request #48)
+[2026-11-29 01:58:38.897] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:0] request done: 0 batches, 0 bytes in 0.00 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:38.907] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:0] memory pressure: requesting downgrade of 3949123006 bytes (monitor request #49)
+[2026-11-29 01:58:38.907] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:0] request done: 0 batches, 0 bytes in 0.00 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:38.917] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:1] request done: 4 batches, 2243954378 bytes in 80.43 ms (26606.7 MB/s), satisfied=false | to_host: 4/2243954378 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:38.917] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:0] memory pressure: requesting downgrade of 3949123006 bytes (monitor request #50)
+[2026-11-29 01:58:38.917] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:0] request done: 0 batches, 0 bytes in 0.01 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:38.923] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:2] request done: 4 batches, 2244024586 bytes in 87.33 ms (24505.1 MB/s), satisfied=false | to_host: 4/2244024586 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:38.927] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:2] memory pressure: requesting downgrade of 3973498964 bytes (monitor request #49)
+[2026-11-29 01:58:38.927] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:1] memory pressure: requesting downgrade of 3973674458 bytes (monitor request #43)
+[2026-11-29 01:58:38.927] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:0] memory pressure: requesting downgrade of 3961348684 bytes (monitor request #51)
+[2026-11-29 01:58:38.928] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:2] request done: 2 batches, 25339216 bytes in 1.27 ms (19062.9 MB/s), satisfied=false | to_host: 2/25339216 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:38.929] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:3] request done: 4 batches, 2243900714 bytes in 83.47 ms (25636.4 MB/s), satisfied=false | to_host: 4/2243900714 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:38.936] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:3] memory pressure: requesting downgrade of 3973946022 bytes (monitor request #47)
+[2026-11-29 01:58:38.937] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:2] memory pressure: requesting downgrade of 3948158548 bytes (monitor request #50)
+[2026-11-29 01:58:38.937] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:2] request done: 0 batches, 0 bytes in 0.01 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:38.947] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:2] memory pressure: requesting downgrade of 3948158548 bytes (monitor request #51)
+[2026-11-29 01:58:38.947] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:2] request done: 0 batches, 0 bytes in 0.01 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:38.957] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:2] memory pressure: requesting downgrade of 3961146828 bytes (monitor request #52)
+[2026-11-29 01:58:38.957] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:2] request done: 1 batches, 12716784 bytes in 0.45 ms (26949.6 MB/s), satisfied=false | to_host: 1/12716784 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:38.967] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:2] memory pressure: requesting downgrade of 3948429772 bytes (monitor request #53)
+[2026-11-29 01:58:38.967] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:2] request done: 0 batches, 0 bytes in 0.01 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:38.973] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:0] request done: 1 batches, 12659424 bytes in 46.01 ms (262.4 MB/s), satisfied=false | to_host: 1/12659424 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:38.977] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:2] memory pressure: requesting downgrade of 3948429772 bytes (monitor request #54)
+[2026-11-29 01:58:38.977] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:2] request done: 0 batches, 0 bytes in 0.01 ms (0.0 MB/s), satisfied=false | to_host: 0/0 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:38.979] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:1] request done: 2 batches, 25367840 bytes in 52.19 ms (463.5 MB/s), satisfied=false | to_host: 2/25367840 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:38.987] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:2] memory pressure: requesting downgrade of 3961493372 bytes (monitor request #55)
+[2026-11-29 01:58:38.987] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:1] memory pressure: requesting downgrade of 3973837248 bytes (monitor request #44)
+[2026-11-29 01:58:38.990] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:3] request done: 2 batches, 25361232 bytes in 53.12 ms (455.3 MB/s), satisfied=false | to_host: 2/25361232 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:38.997] [info] [downgrade_executor.cpp:869] [downgrade][monitor] [GPU:3] memory pressure: requesting downgrade of 3973949332 bytes (monitor request #48)
+[2026-11-29 01:58:39.036] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:1] request done: 2 batches, 25350720 bytes in 48.83 ms (495.2 MB/s), satisfied=false | to_host: 2/25350720 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:39.041] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:2] request done: 1 batches, 12664416 bytes in 54.44 ms (221.9 MB/s), satisfied=false | to_host: 1/12664416 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:39.048] [info] [downgrade_executor.cpp:674] [downgrade][monitor] [GPU:3] request done: 3 batches, 38049024 bytes in 51.00 ms (711.5 MB/s), satisfied=true | to_host: 3/38049024 batches/bytes, to_disk: 0/0 batches/bytes
+[2026-11-29 01:58:39.104] [warning] [sirius_physical_hash_join.cpp:1332] In sirius_physical_hash_join:get_next_task_input_data_for_build_probe: no schedulable partition (build/probe already drained) in operator 15
+[2026-11-29 01:58:39.104] [warning] [sirius_physical_hash_join.cpp:1332] In sirius_physical_hash_join:get_next_task_input_data_for_build_probe: no schedulable partition (build/probe already drained) in operator 15
+[2026-11-29 01:58:39.104] [warning] [sirius_physical_hash_join.cpp:1332] In sirius_physical_hash_join:get_next_task_input_data_for_build_probe: no schedulable partition (build/probe already drained) in operator 15
+[2026-11-29 01:58:39.228] [info] [readahead_scan_manager.cpp:159] [readahead] issued=0[prefetched=0 wait_for_prefetch=0] skipped=0[memory_pressure=0 fell_behind=0 nothing_to_issue=0] candidates=0[dropped_expired=0 dropped_fell_behind=0] operators_drained=3 pacing[memory_retries=0 idle_polls=2 gate_timeouts=0] executor_reads=0[borrowed=0]
+[2026-11-29 01:58:39.228] [info] [sirius_context.cpp:659] QueryEnd
+[2026-11-29 01:58:39.228] [info] [readahead_scan_manager.cpp:159] [readahead] issued=0[prefetched=0 wait_for_pre

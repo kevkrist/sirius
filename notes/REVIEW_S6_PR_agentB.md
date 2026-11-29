@@ -11,3 +11,22 @@ label=stop05_off arm=off q=3 rc=0 22:50:26
 - 01:55:42 CFG=/opt/dlami/nvme/dfperf/runs/s6r/pressure/test_config_20g.yaml one_query.sh b20g_allset allset 3 5 rc=0 out=runs/s6r/b20g_allset
 - 01:56:04 CFG=/opt/dlami/nvme/dfperf/runs/s6r/pressure/test_config_20g.yaml one_query.sh b20g_off off 3 5 rc=0 out=runs/s6r/b20g_off
 - 01:56:04 group 20g done
+- 01:56:45 CFG=/opt/dlami/nvme/dfperf/runs/s6r/pressure/test_config_16g.yaml one_query.sh b16g_allset allset 9 5 rc=0 out=runs/s6r/b16g_allset
+- 01:57:26 CFG=/opt/dlami/nvme/dfperf/runs/s6r/pressure/test_config_16g.yaml one_query.sh b16g_off off 9 5 rc=0 out=runs/s6r/b16g_off
+- 01:57:52 CFG=/opt/dlami/nvme/dfperf/runs/s6r/pressure/test_config_16g.yaml one_query.sh b16g_off off 18 5 rc=0 out=runs/s6r/b16g_off
+- 01:58:19 CFG=/opt/dlami/nvme/dfperf/runs/s6r/pressure/test_config_16g.yaml one_query.sh b16g_allset allset 18 5 rc=0 out=runs/s6r/b16g_allset
+- 01:58:41 CFG=/opt/dlami/nvme/dfperf/runs/s6r/pressure/test_config_16g.yaml one_query.sh b16g_allset allset 3 5 rc=0 out=runs/s6r/b16g_allset
+- 01:59:03 CFG=/opt/dlami/nvme/dfperf/runs/s6r/pressure/test_config_16g.yaml one_query.sh b16g_off off 3 5 rc=0 out=runs/s6r/b16g_off
+- 01:59:03 group 16g done
+- 01:59:42 CFG=/opt/dlami/nvme/dfperf/runs/s6r/pressure/test_config_stop05.yaml one_query.sh bstop05_allset allset 9 5 rc=0 out=runs/s6r/bstop05_allset
+- 02:00:21 CFG=/opt/dlami/nvme/dfperf/runs/s6r/pressure/test_config_stop05.yaml one_query.sh bstop05_off off 9 5 rc=0 out=runs/s6r/bstop05_off
+- 02:00:41 CFG=/opt/dlami/nvme/dfperf/runs/s6r/pressure/test_config_stop05.yaml one_query.sh bstop05_off off 18 5 rc=0 out=runs/s6r/bstop05_off
+- 02:01:00 CFG=/opt/dlami/nvme/dfperf/runs/s6r/pressure/test_config_stop05.yaml one_query.sh bstop05_allset allset 18 5 rc=0 out=runs/s6r/bstop05_allset
+- 02:01:22 CFG=/opt/dlami/nvme/dfperf/runs/s6r/pressure/test_config_stop05.yaml one_query.sh bstop05_allset allset 3 5 rc=0 out=runs/s6r/bstop05_allset
+- 02:01:44 CFG=/opt/dlami/nvme/dfperf/runs/s6r/pressure/test_config_stop05.yaml one_query.sh bstop05_off off 3 5 rc=0 out=runs/s6r/bstop05_off
+- 02:01:44 group stop05 done
+- 02:02:26 CFG=/opt/dlami/nvme/dfperf/runs/s6r/pressure/test_config_12g.yaml one_query.sh b12g_allset allset 9 5 rc=0 out=runs/s6r/b12g_allset
+- 02:03:09 CFG=/opt/dlami/nvme/dfperf/runs/s6r/pressure/test_config_12g.yaml one_query.sh b12g_off off 9 5 rc=0 out=runs/s6r/b12g_off
+- 02:04:48 CFG=/opt/dlami/nvme/dfperf/runs/s6r/pressure/test_config_12g.yaml one_query.sh b12g_off off 18 5 rc=0 out=runs/s6r/b12g_off
+- 02:06:31 CFG=/opt/dlami/nvme/dfperf/runs/s6r/pressure/test_config_12g.yaml one_query.sh b12g_allset allset 18 5 rc=0 out=runs/s6r/b12g_allset
+- 02:06:54 CFG=/opt/dlami/nvme/dfperf/runs/s6r/pressure/test_config_12g.yaml one_query.sh b12g_allset allset 3 5 rc=0 out=runs/s6r/b12g_allset
