@@ -85,33 +85,23 @@ index 14c42da0..ccef7106 100644
            slot.filtered_table  = std::move(filtered_table);
            slot.correlated_mark = std::move(correlated_mark);
 diff --git a/src/op/sirius_physical_partition.cpp b/src/op/sirius_physical_partition.cpp
-index 2dcf5712..ff16b6b6 100644
+index 2dcf5712..a294faba 100644
 --- a/src/op/sirius_physical_partition.cpp
 +++ b/src/op/sirius_physical_partition.cpp
-@@ -270,14 +270,6 @@ void sirius_physical_partition::sink(operator_data const& input_data, ::cuda::st
-       sizes[i] = data->get_uncompressed_data_size_in_bytes();
+@@ -277,6 +277,7 @@ void sirius_physical_partition::sink(operator_data const& input_data, ::cuda::st
+     for (std::size_t i = 0; i < batches.size(); ++i) {
+       routed[destinations[i]] = memory::saturating_add(routed[destinations[i]], sizes[i]);
      }
++    ++_routing.routed_inputs;
    }
--  {
--    std::scoped_lock guard(_routing_mutex);
--    auto& routed = _routing.bytes_per_destination;
--    if (routed.size() < count) { routed.resize(count, 0); }
--    for (std::size_t i = 0; i < batches.size(); ++i) {
--      routed[destinations[i]] = memory::saturating_add(routed[destinations[i]], sizes[i]);
--    }
--  }
    for (std::size_t i = 0; i < batches.size(); ++i) {
      for (auto const& next : next_port_after_sink) {
-       next.next_operator->push_data_batch_partitioned(
-@@ -285,6 +277,11 @@ void sirius_physical_partition::sink(operator_data const& input_data, ::cuda::st
+@@ -284,8 +285,6 @@ void sirius_physical_partition::sink(operator_data const& input_data, ::cuda::st
+         next.next_operator_port_name, batches[i], destinations[i]);
      }
    }
-   std::scoped_lock guard(_routing_mutex);
-+  auto& routed = _routing.bytes_per_destination;
-+  if (routed.size() < count) { routed.resize(count, 0); }
-+  for (std::size_t i = 0; i < batches.size(); ++i) {
-+    routed[destinations[i]] = memory::saturating_add(routed[destinations[i]], sizes[i]);
-+  }
-   ++_routing.routed_inputs;
+-  std::scoped_lock guard(_routing_mutex);
+-  ++_routing.routed_inputs;
  }
  
+ sirius_physical_partition::routing_record sirius_physical_partition::routing() const
