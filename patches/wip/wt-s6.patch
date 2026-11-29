@@ -1,6 +1,6 @@
 # HEAD f8be56a37aa2a6a871360e7409fd1ffb67e21a6c branch prod/s6
 diff --git a/src/op/early_probe_activation.cpp b/src/op/early_probe_activation.cpp
-index 6eb00510..356da8f2 100644
+index 6eb00510..ca231fc3 100644
 --- a/src/op/early_probe_activation.cpp
 +++ b/src/op/early_probe_activation.cpp
 @@ -34,6 +34,8 @@
@@ -12,7 +12,22 @@ index 6eb00510..356da8f2 100644
  #include <optional>
  #include <span>
  #include <unordered_set>
-@@ -225,6 +227,20 @@ void early_probe_activation::leave_armed(state next) noexcept
+@@ -180,6 +182,14 @@ activation_verdict early_probe_activation::evaluate(partition_placement const* p
+       })),
+     .memory_admitted       = true};
+   _measured.pending_channels = inputs.pending_channels;
++  // TEMPORARY (not committed): a finished pipeline that is not a complete layout.
++  if (routed && !routed->input_routed()) {
++    SIRIUS_LOG_INFO("[early_probe_dbg] join {} pipeline finished but claimed={} routed={}: held at "
++                    "build_layout_pending",
++                    _wiring.join_id,
++                    routed->claimed_inputs,
++                    routed->routed_inputs);
++  }
+   if (decide_activation(inputs) == activation_verdict::open) {
+     inputs.memory_admitted = memory_admitted(placement, routed->bytes_per_destination);
+   }
+@@ -225,6 +235,28 @@ void early_probe_activation::leave_armed(state next) noexcept
                                               : _wiring.stats->early_probe_activations_closed;
      counter.fetch_add(1, std::memory_order_relaxed);
    }
@@ -23,12 +38,20 @@ index 6eb00510..356da8f2 100644
 +    for (auto const bytes : dbg.bytes_per_destination) {
 +      dbg_bytes += std::format("{:.3f} ", to_gib(bytes));
 +    }
-+    SIRIUS_LOG_INFO("[early_probe_dbg] join {} finished={} claimed={} routed={} routed_gib=[ {}]",
-+                    _wiring.join_id,
-+                    _wiring.build_layout->is_pipeline_finished(),
-+                    dbg.claimed_inputs,
-+                    dbg.routed_inputs,
-+                    dbg_bytes);
++    std::size_t dbg_total = 0;
++    for (auto const bytes : dbg.bytes_per_destination) {
++      dbg_total = memory::saturating_add(dbg_total, bytes);
++    }
++    SIRIUS_LOG_INFO(
++      "[early_probe_dbg] join {} finished={} claimed={} routed={} routed_gib=[ {}] routed_bytes={} "
++      "demand_bytes={}",
++      _wiring.join_id,
++      _wiring.build_layout->is_pipeline_finished(),
++      dbg.claimed_inputs,
++      dbg.routed_inputs,
++      dbg_bytes,
++      dbg_total,
++      _measured.decider.value_or(deciding_reading{}).demand_bytes);
 +  });
    log::log_noexcept([&] {
      // The Memory Admission rule on the GPU that decided it: admitted iff demand <= headroom.
