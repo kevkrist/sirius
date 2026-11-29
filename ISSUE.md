@@ -32,7 +32,7 @@ Full decision log: `dfperf/notes:notes/OPPORTUNITIES.md` (top).
 
 ## In progress
 
-- **S6 round 2** (memory estimate): causes found (double count during CONCAT claim; failed query looked like empty build). New rule: build bytes recorded at deposit, demand = 3× routed bytes per GPU, no lock-taking read. Estimates now identical run to run. Coded at f8be56a3 → `notes/IMPL_S6_PR.md` sec 9, `notes/R2_HANDOFF.md`. **Under review**; gates (timing, full tests) pending, to run after rebase onto `stack3`.
+- **S6 round 2** (memory estimate): causes found (double count during CONCAT claim; failed query looked like empty build). New rule: build bytes recorded at deposit, demand = 3× routed bytes per GPU, no lock-taking read. Estimates now identical run to run. Coded at f8be56a3 → `notes/IMPL_S6_PR.md` sec 9, `notes/R2_HANDOFF.md`. Reviewed (`notes/REVIEW_S6_PR_R2.md`): record correct and race-free, estimates stable; one real finding — the 3× charge is too low for narrow builds (hash table costs fixed bytes per row). **Round 3 in progress**: charge from real cost model, rebase onto `stack3`, all gates, plus main-vs-full-stack headline run.
 - **S6 memory check is not sound yet** (reviewer side-check, `notes/REVIEW_S6_PR_agentB.md`): same query + same memory gives different demand estimates run to run (~2x) so the verdict flips; one build charged 0 bytes; log line can't prove the rule. No wrong result, no hang, no slowdown beyond noise under pressure (TEST configs). Root cause open → next fix round after the current one.
 
 ## Results: hybrid one-shot (closed measurement)
@@ -97,6 +97,7 @@ Raw run tables: `dfperf/notes:runs/`.
 - 2026-11-29: S6 memory side-check back: estimate unstable, needs another round. Leak/race side-check clean.
 - 2026-11-29: hybrid one-shot measured: tie without eager, slower with eager → recommend PARTITION-site only.
 - 2026-11-29: S6 review round 1 resolved (61ba7deb): −524 ms, all gates green; round 2 (memory estimate) started.
+- 2026-11-29: S6 round 2 reviewed (no serious finding; charge too low for narrow builds) → round 3 started. Transfer PR restructured into `prod/xfer-{1,2,3}-*`, stack rebuilt as `prod/stack3-*` (gates still running).
 - 2026-11-29: S6 round 2 coded (f8be56a3), review started.
 - 2026-11-29: owner approved all recommendations; transfer PR structure round started.
 - 2026-11-29: index created. Transfer PR review fixes done; stack rebuilt (`stack2`); S6 reviewed, fixes running; hybrid measurement running.

@@ -573,3 +573,58 @@ Not run: full `make test`, timing, full `pixi run make` (extension target), pre-
 Judgement calls to confirm: (1) field name / type `std::optional<bool> bloom_crossed_host`; (2) `islands` documented in the paragraph (not a lone @param) from commit 17; (3) the per-key
 `try_create` @throw wording at 6-16 ("or for islands that the shared-geometry form refuses"); (4) the validation test keeps the shared-geometry form until commit 16 and uses the per-key form from 17;
 (5) `create`'s stale comment "both `try_create` forms" after commit 17 is the stack's own text, left alone.
+- 08:45 re-split commits: 6 x build rc=0 + own tests pass; pre-commit clean (0 failed hooks). stack3 done by subagent: prod/stack3-2569-on-xfer 9ce6a052, prod/stack3-2570-on-xfer 6a613171 (25 x rc=0, section 'Round 2 / stack3 per-commit builds'). Running: make test wt-stack3.
+
+## Round 2: structure (2026-11-29; owner-approved F2 / F3 / F4)
+
+**Heads.** `prod/xfer-1-islands-hostor` b76694e0 (2 commits on origin/main f1595eb3) -> `prod/xfer-2-unite` 50d92338 (+2) -> `prod/xfer-3-switch` = `prod/xfer-main` **e7c52e04** (+2).
+Old head kept: `prod/xfer-main-round1` 3acf9c06. Stack: `prod/stack3-2569-on-xfer` 9ce6a052 (+14), `prod/stack3-2570-on-xfer` 6a613171 (+11); stack2 / s6 refs untouched.
+PR description drafts: `notes/xfer_pr_descriptions/{1,2,3}.md`. Reproduce the split: `notes/xfer_rebase/round2/split_xfer.py tmp/xfer-r2-final` (+ `messages/`); the stack: `notes/xfer_rebase/build_stack3.py`.
+
+**F2 helper-thread ownership.**
+- `host_or_workers(threads, cpus = {})`: `std::jthread` + stop token (`condition_variable_any::wait(lock, stop, pred)`), no destructor, no `_stop` flag; helpers start inside `exec::scoped_startup_affinity(cpus)`.
+  `shared()`, its mutex and `weak_ptr` deleted. `thread_budget(cpu count)`.
+- `sirius_memory_reservation_manager(configs, helper_cpus = {})` owns `std::unique_ptr<host_or_workers>` behind a forward declaration (header no longer includes host_or.hpp, i.e. no thread / mutex /
+  condition_variable); created only when `peer_islands(gpu spaces)` has >= 2 islands. `SiriusContext::initialize` passes `config_.get_worker_startup_cpus()`; thread count = quarter of that list, 1..8.
+- `accumulated_bloom_builder::try_create` stores the pointer; `finish` hands it to `unite`; null -> OR on the calling thread.
+- Decisions of mine to confirm: (a) the accessor is the static `host_or_workers_of(space)` (same per-space registry as `host_staging_space`) instead of a member `host_or()`: `try_create` holds spaces, not the manager;
+  (b) no workers object either when the CPU budget is 1 (non-null always means "helper threads exist"); (c) with an empty CPU list (tests) the helpers use the constructing thread's CPUs.
+- Tests: `test/cpp/memory/test_host_or_ownership.cpp`: manager over 1 GPU and over one island starts no `host-or` thread (threads of the process counted in /proc/self/task), over two islands starts budget - 1, on the given CPUs.
+
+**F4 narrowing.**
+1. `finish(root, stream, mr)` only; `finish_impl`, `accumulated_bloom_test_access`, `accumulated_bloom_finish_options` deleted. `try_create(keys, geometry, targets, islands = {})` validates a test grouping once.
+   The builder header no longer includes `union_transfer.hpp` / `host_or.hpp`.
+2. `unite(request, host_or_workers*)`; `host_or_executor`, `inline_host_or_executor`, `union_or_runner`, the erased `or_job` trampoline deleted.
+3. `publication{filters, crossed_host, degraded}`; `publication_route` and the publisher's `route_text` deleted; log: `accumulated Bloom published (through pinned HOST memory|without pinned HOST memory)`.
+   `union_report` lost `peer_copies` (only the route read it).
+- Also narrowed (fresh look): `host_or_workers::spin_window` moved from the public class to the `.cpp`. Looked at and kept: `islands_from_access` (pure seam used by `peer_islands` and its tests), every `union_plan`
+  member (all read by `unite`), `thread_budget` (read by the manager).
+- Consequence: the builder exposes no workspace numbers. Builder-level tests assert exact union on every replica, `crossed_host`, `degraded`, no leftover HOST / device bytes; every numeric workspace assertion they had
+  now lives in `test_dynamic_filter_unite.cpp` (2 new cases: refused scratch spelled out; one-chunk pinned pool). In the stack the per-key shapes are therefore no longer checked through the workspace at builder level.
+- Open remark (not changed): `try_create` validates `islands` after allocating the arrays (unwinds cleanly, test-only path).
+
+**F3 stack.** Round-2 change: 22 files, +830 / -613 (src: +170 / -266).
+
+| PR | branch | commits | size | src + build | tests | docs |
+|---|---|---|---|---|---|---|
+| 1 | prod/xfer-1-islands-hostor | peer_islands; host_or + workers + manager ownership | +1131 / -5, 12 files | +555 / -5 | +576 | - |
+| 2 | prod/xfer-2-unite | union_plan; unite | +2623 / -27, 14 files | +1245 / -27 | +1378 | - |
+| 3 | prod/xfer-3-switch | feat(dynamic-filter)! switch; docs | +934 / -773, 14 files | +142 / -522 | +787 / -246 | 5 lines |
+
+**Gates (runs/xfer_r2, runs/xfer_rr).**
+- Each of the 6 commits builds `sirius_library sirius_unittest sirius_cuda_fault_test` and passes its own tests (`runs/xfer_r2/logs/percommit.txt`); author = committer = pr2570 identity, no trailer, no fixup.
+- `pre-commit run --from-ref origin/main --to-ref prod/xfer-main`: clean.
+- Full `pixi run make test` on prod/xfer-main e7c52e04: rc=0 (8 shards, context, cuda_fault, fault_mgpu, multi_gpu, late_mat). The first run (on 821731b1) failed on one new test of mine (a just-joined helper
+  of an earlier test still listed in /proc); test fixed, history re-split, everything above re-run on e7c52e04. src is identical between 821731b1 and e7c52e04, so the two measurements below (taken on 821731b1) stand.
+- Result identity: 22 / 22 TPC-H SF1000 queries identical to origin/main (`id2_*`).
+- Timing, main f1595eb3 vs round 2, fresh process per query, 9 iterations (1 warm + 8 hot, first hot dropped), ABBA, n = 14 per arm, medians ms (`s1_*`):
+
+| q | main | round 2 | delta | round 1 delta |
+|---|---|---|---|---|
+| 6 | 377.5 | 377.5 | -0.0 | +0.1 |
+| 7 | 741.0 | 705.4 | -35.5 | -40.1 |
+| 10 | 906.1 | 883.5 | -22.5 | -23.1 |
+| 21 | 1424.4 | 1243.2 | -181.2 | -192.7 |
+
+  q21 arm medians 1243.2 now vs 1237.1 in round 1, main 1424.4 vs 1429.8: the 11 ms smaller delta is half main moving, half the arm (within the +-10 ms noise of this protocol; one ABBA block, not two as in round 1).
+- Stack3: 25 x build rc=0 (section "Round 2 / stack3 per-commit builds"); unit gates 753 + 27 fault (2569 head), 777 + 26 (2570 head).

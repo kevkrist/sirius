@@ -67,8 +67,8 @@ Not run by request: full timing gate, full `make test`, per-commit builds, pre-c
 | M2 | Build Layout Completion = pipeline finished only | killed (`:778,791-800`) | killed (P2) |
 | M3 | bytes recorded after the deposit instead of before | killed only by `test_physical_partition.cpp:1852` (null batch, error path) | survived (P1's reader never hit the window) |
 | M4 | `routed_inputs` counted before the deposit | killed (`test_early_probe_activation.cpp:778`, `test_physical_partition.cpp:1854`) | killed (P2:260) |
-| M5 | claims not counted | [[M5]] | [[M5P]] |
-| M6 | unsized batch counted as 0 | [[M6]] | [[M6P]] |
+| M5 | claims not counted | killed (117 assertions in `test_early_probe_activation.cpp`, `test_early_probe_memory_refusal.cpp`, `test_physical_partition.cpp`) | killed (P1, P2) |
+| M6 | unsized batch counted as 0 | killed (`test_physical_partition.cpp:1852`, the test written for it) | not covered |
 
 - So the 3x and the completion rule are pinned exactly (threshold tests at `3 x bytes` and `3 x bytes - 1`; the tests are good). "Never behind the repository" on the success path is pinned by nothing deterministic. Suggested: one deterministic test with a consumer hook between deposit and return (the CONCAT's `on_input_batch_pushed` observes `routing()` and must already see the bytes), and the two race probes of `test/cpp/operator/test_review_s6_r2.cpp` (P1, P2) for TSan.
 
@@ -98,6 +98,11 @@ Sanity timing (clean head, benchmark config, same binary on/off, ABBA, n=6 hot p
 - Consulted: Ousterhout ch. 4-5 (deep modules, information leakage), ch. 10 (define errors out of existence); Iglberger guidelines 1-4 (dependencies, testability); Core Guidelines CP.20-22, CP.43, CP.50; Agner Fog ch. 11 (synchronization cost).
 - Sound choices worth keeping: one source of truth written at the only point every build byte passes; the reader takes one short lock that no task contends for after completion; the old three-lock scan and the "repeat until readable" state are gone (the class lost a state, not gained one); the unsized batch saturates instead of being skipped; the mutex is declared with the data it guards and never held across a call into another operator (CP.22, CP.50); refusal final.
 - Efficiency: nothing material (question 5).
+
+## Unverified leads (not findings)
+- Cause of F2 (which representation reports 4 B/row less). Next step: size one q9 join-22 build batch with `get_uncompressed_data_size_in_bytes()` before a host conversion and after converting back, per column.
+- A PARTITION task that fails once and then succeeds was never observed in the engine; a config between "fails for good" (14g) and "no PARTITION OOM" (15g) on q18, or an injected single OOM, would show `claimed == routed` after a real retry.
+- Whether the pipeline can be seen finished between the destruction of a rescheduled task and the creation of its retry was not examined (pre-existing engine behaviour; the new completion rule would then answer `build_layout_pending`, the safe side).
 
 ## Residual risk
 - F1/F2 as above until fixed.
