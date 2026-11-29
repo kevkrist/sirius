@@ -27,3 +27,5 @@
 - percommit 5 4761b752 build rc=0 | unit [unite],[union_transfer],[host_or],[accumulation_workspace],[multi_partition],[in_task_publication]: All tests passed (79796 assertions in 109 test cases)   | fault [cuda_status_fault]~[.]: All tests passed (26828 assertions in 27 test cases)   | feat(dynamic-filter)!: publish accumulated Bloom filters through unite 16:15:57
 - percommit 6 e7c52e04 build rc=0 | docs(dynamic-filter): describe the Bloom transfer through unite 16:16:07
 - run rel sirius_unittest '[review_r2]' rc=0 16:18:37 log=/opt/dlami/nvme/dfperf/runs/xfer_r2rev/logs/g_release.log sanitizer-reports=0 | All tests passed (3360 assertions in 5 test cases)  
+- sanitizer build clang-tsan [sirius_unittest] rc=0 16:26:44 head=3373c3e9 log=/opt/dlami/nvme/dfperf/runs/xfer_r2rev/logs/build_clang-tsan.log
+- MUT none: unit rc=0 () fault rc=0 () failing files: none
