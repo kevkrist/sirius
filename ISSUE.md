@@ -35,7 +35,7 @@ Full decision log: `dfperf/notes:notes/OPPORTUNITIES.md` (top).
 
 ## In progress
 
-- **Transfer PR restructure review** → `notes/REVIEW_TRANSFER_PR_R2.md`.
+- **Transfer round 3** (fixes for review R2, `notes/REVIEW_TRANSFER_PR_R2.md`: no defect; wrong statements in PR text, two small design simplifications, test gaps, docs) → then stack rebuilt as `prod/stack4-*`, S6 rebased, all gates re-run. Previous heads kept as `prod/xfer-{1,2,3}-round2`, `prod/s6-round3`.
 - **Queued for the next stack rebuild** (after the transfer review fixes): formatting fix in `src/planner/sirius_plan_comparison_join.cpp` inside `2570`; full unit run on the `2569` head alone and on the contract head.
 
 ## Results: hybrid one-shot (closed measurement)
@@ -97,6 +97,7 @@ Raw run tables: `dfperf/notes:runs/`.
 
 ## Log
 
+- 2026-11-29: transfer review R2 done: no correctness/race/leak defect; ready as 3 draft PRs after text fixes; timing confirmed (q21 −179 ms). Fix round + restack started.
 - 2026-11-29: PR text drafts for `2569` and `2570` written (`notes/pr_descriptions/2569.md`, `2570.md`); each has a draft-notes block listing unverified claims.
 - 2026-11-29: S6 round 3 done, all gates green (main 15,309 ms → full stack 14,380 ms, −6.1%). Owner: leave the three S6 leftovers. Transfer restructure review still running; PR text drafts for `2569`/`2570` started.
 - 2026-11-29: S6 memory side-check back: estimate unstable, needs another round. Leak/race side-check clean.
