@@ -105,6 +105,9 @@ Reviews:
 ## 5. Open items
 
 1. **Conflict with newer upstream main.** Main moved one commit (cf6613f5, PR `2726`) after the stack base. PRs 1-4 merge cleanly; `2570` conflicts in `src/sirius_extension.cpp` and `test/cpp/config/test_context.cpp` (and S6 inherits it). Needs a rebase of `2570` + S6 and a re-run of the checks before merge.
+   - `src/sirius_extension.cpp`: main added three Iceberg options next to the `enable_dynamic_filter_multi_partition` option that `2570` deletes. Keep main's three options, drop that option's block.
+   - `test/cpp/config/test_context.cpp`: the test reads settings by column position. Keep our line (position 20 = 9 MiB check + Bloom-budget comment), drop main's bool check at position 20, keep main's Iceberg checks with positions shifted down by one (26/27/28 → likely 25/26/27; **not run — confirm with the config tests**).
+   - Resolve inside `2570` (commit that removes the option); S6 has no conflict of its own. Repo way: `gh stack rebase`, then `gh stack submit`.
 2. Headline not yet re-measured against the newer main.
 3. Not re-measured in the last round (code unchanged): S6 on/off table, low-memory runs.
 4. Never measured: memory accounting with several queries at once.
