@@ -40,3 +40,7 @@ One line each in DECISION.md section 3.
 Heads: xfer bfce460b -> 0e9150b9 -> 4eef9fc6; stack4-2569 e46b1b69; stack4-2570 3aec80e0; s6-contract-2570 c5ce3262; s6 16d7c50c.
 All gates pass at every head. Headline main 15,317 -> 14,363 ms (-954, -6.2%). Nothing running.
 Next needs owner: push 2569/2570 upstream, open transfer + S6 PRs. PR texts: notes/xfer_pr_descriptions/, notes/pr_descriptions/.
+
+## 2026-11-30: PUSHED UPSTREAM (owner said so)
+Stack 2788 on sirius-db/sirius, all draft: 2784, 2785, 2786 (transfer 1-3), 2569, 2570, 2787 (S6). Push over SSH url (https has no creds); stack tool = gh stack (installed).
+Open: 2570 conflicts with newer main cf6613f5 (src/sirius_extension.cpp, test/cpp/config/test_context.cpp) -> rebase 2570+S6, re-run checks, ask owner before re-pushing.

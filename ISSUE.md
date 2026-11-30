@@ -27,7 +27,7 @@ Each PR is based on the one above it; they merge in table order (row 1 first).
 - Base of the stack: upstream main f1595eb3.
 - Before this push the upstream heads were `2569` 08963d79 and `2570` 317e0cfc (kept as `apply/2569`, `apply/2570`); before the shadow-rule push a2d6bd5a / ae939824 (`backup/pr2569-a2d6bd5a`, `backup/pr2570-ae939824`).
 - The old upstream stack (`2569`, `2570`, closed `2604`) was dissolved and replaced by stack `2788`.
-- PR texts as posted: `notes/pr_final/` on `notes`.
+- PR descriptions posted on all six (2026-11-30); exact texts: `notes/pr_final/posted/<PR number>.md` on `notes`.
 
 **Shadow rule** (in `2569`/`2570`): the planner does not build a filter that the scan would throw away anyway by its fixed keep/drop rules. Fires on q21 and q8.
 
